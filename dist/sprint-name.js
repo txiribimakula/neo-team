@@ -93,6 +93,22 @@ export const leafOf = path => String(path ?? '').split('\\').at(-1);
 // stays in the given folder.
 export const placeName = (template, name, folder) => String(template ?? '').includes('\\') ? name : [folder, name].filter(Boolean).join('\\');
 
+// Keep every blocker visible next to the action, including problems in collapsed projects.
+export function renameBlockReasons(plans, workspace) {
+  const reasons = [];
+  if (Object.keys(workspace.drafts ?? {}).length || Object.keys(workspace.capacityDrafts ?? {}).length || workspace.pendingComments?.length) reasons.push('Sincroniza o descarta los cambios pendientes antes de renombrar iteraciones.');
+  const incomplete = workspace.mode === 'azure' ? plans.filter(({ source }) => !source.projectIterations) : [];
+  if (incomplete.length) reasons.push(`Actualiza el histórico completo antes de renombrar: ${incomplete.map(({ source }) => source.config.project).join(', ')}.`);
+  for (const { source, plan } of plans) if (plan.problem) reasons.push(`${source.config.project}: ${plan.problem}`);
+  if (!incomplete.length && !plans.some(({ plan }) => plan.problem || plan.renames.length)) {
+    const rows = plans.flatMap(({ plan }) => plan.rows);
+    reasons.push(rows.some(row => row.startDate && row.finishDate)
+      ? 'Las iteraciones con fechas ya siguen el patrón. Cambia el patrón para proponer otros nombres.'
+      : 'No hay iteraciones con fechas válidas para renombrar. Revisa sus fechas para poder proponer nombres.');
+  }
+  return reasons;
+}
+
 // The team's iterations with the name a template gives them, each keeping its own
 // number. Only dated ones: the date tokens need a start. The renames come in an
 // order where no target is still taken by another iteration of the list.

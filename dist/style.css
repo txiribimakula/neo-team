@@ -1101,6 +1101,21 @@ details.naming-project{display:block;border-top:1px solid var(--line);padding-to
 .naming-row{padding:8px 0;border-bottom:1px solid var(--line)}
 .naming-row small{color:var(--muted)}
 .naming-row.invalid small[role=alert]{color:#a33b2b}
+/* Naming: the pattern, what it gives the next iteration, and per project whether
+   anything is left to rename. Actions appear only when they would do something. */
+.iteration-naming .naming-head h3{flex:1}
+.naming-editor{display:flex;align-items:center;gap:12px;border:1px solid var(--line);border-radius:9px;padding:4px 14px 4px 4px;background:white;transition:border-color .15s,box-shadow .15s}
+.naming-editor:focus-within{border-color:var(--green);box-shadow:0 0 0 3px #254c381a}
+.naming-editor input{flex:1;min-width:0;border:0;outline:0;background:transparent;font:600 15px Manrope,sans-serif;color:var(--ink);padding:8px 10px}
+.naming-example{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px;white-space:nowrap;max-width:50%;overflow:hidden}
+.naming-example strong{background:#e6f2e4;color:#2f6b41;border-radius:6px;padding:4px 9px;font:700 13px Manrope,sans-serif;overflow:hidden;text-overflow:ellipsis}
+.iteration-naming .iteration-tokens{margin-top:-4px}
+.naming-project summary{display:flex;align-items:center;gap:10px}
+.naming-status{font-size:12px;font-weight:700;border-radius:999px;padding:2px 9px;line-height:1.5}
+.naming-status.ok{background:#e6f2e4;color:#2f6b41}
+.naming-status.pending{background:#fbf1d9;color:#8a6412}
+.naming-actions:empty{display:none}
+@media(max-width:740px){.naming-editor{flex-wrap:wrap;padding:4px 10px 8px 4px}.naming-example{max-width:100%}}
 
 /* Selected mentions are atomic identities, visibly distinct from ordinary text. */
 .mention-editor{width:100%;min-height:92px;max-height:50vh;overflow:auto;border:1px solid #d5dfd7;border-radius:7px;padding:8px 10px;font:inherit;font-size:13px;line-height:1.65;white-space:pre-wrap;overflow-wrap:anywhere;background:white;cursor:text}
@@ -1115,3 +1130,17 @@ details.naming-project{display:block;border-top:1px solid var(--line);padding-to
 .pj-comment>label{font-size:13px;font-weight:650}.pj-comment textarea{min-height:90px;resize:vertical;padding:8px 10px;font:inherit;font-size:13px;border:1px solid var(--line);border-radius:7px}
 .pj-comment-actions{display:flex;gap:8px}.pj-comment p{margin:0}
 @media(max-width:740px){.pj-table tr.pj-comment-row td{display:table-cell}}
+.naming-project summary{list-style:none}.naming-project summary::-webkit-details-marker{display:none}
+.naming-project summary::before{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);transition:transform .15s;margin:0 2px}
+.naming-project[open] summary::before{transform:rotate(45deg)}
+.naming-row{display:grid;grid-template-columns:84px minmax(0,1fr) auto;align-items:center;gap:4px 12px;cursor:default}
+.naming-names{display:flex;align-items:baseline;gap:8px;min-width:0;flex-wrap:wrap}
+.naming-names strong{color:var(--ink)}
+.naming-row:not(.changed) .naming-names strong{font-weight:500;color:var(--muted)}
+.naming-from{color:var(--muted);text-decoration-color:#b5c0b9}
+.naming-names [aria-hidden]{color:var(--muted)}
+.naming-dates{font-size:12px;color:var(--muted);white-space:nowrap}
+.naming-dates .date-proposal{border:1px dashed #91ad81;border-radius:6px;padding:2px 7px;color:#2f6b41}
+.naming-dates .date-missing{color:#a0a8b3}
+.naming-row small{grid-column:2/-1;padding-left:0}
+@media(max-width:740px){.naming-row{grid-template-columns:auto minmax(0,1fr)}.naming-dates{grid-column:2}}

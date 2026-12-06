@@ -2,11 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readIterationTree } from '../server/iteration-tree.js';
 import { globalTemplate, saveGlobalTemplate } from '../server/iteration-settings.js';
-import { renamePlan, globalNumbers, sprintName, datesProblem } from '../dist/sprint-name.js';
+import { renamePlan, renameBlockReasons, globalNumbers, sprintName, datesProblem } from '../dist/sprint-name.js';
 import { iterationRenames, renameLocally, sharedIterations } from '../server/iterations.js';
 import { sourcesOf } from '../server/multi-project.js';
 import { refreshSection } from '../server/refresh.js';
 const iteration=(id,name,start='2026-10-26',end='2026-11-06')=>({id,name,path:`Project\\${name}`,attributes:{startDate:`${start}T00:00:00Z`,finishDate:`${end}T00:00:00Z`}});
+
+test('rename availability explains every blocker and agrees with server validation',()=>{
+  const dated=iteration('one','Wrong');
+  const base={mode:'azure',config:{project:'Project'},iterations:[dated],projectIterations:[dated]};
+  const cases=[
+    [base,'S{semana}',null],
+    [{...base,projectIterations:undefined},'S{semana}',/histórico completo/],
+    [{...base,drafts:{1:{title:'Pending'}}},'S{semana}',/Sincroniza o descarta/],
+    [{...base,capacityDrafts:{one:{member:{}}},pendingChanges:0},'S{semana}',/Sincroniza o descarta/],
+    [{...base,pendingComments:[{text:'Pending'}]},'S{semana}',/Sincroniza o descarta/],
+    [base,'Invalid? {n}',/Project: El nombre no puede contener/],
+    [base,'Wrong',/ya siguen el patrón/],
+    [{...base,iterations:[],projectIterations:[]},'S{semana}',/No hay iteraciones con fechas válidas/],
+    [{...base,mode:'demo',projectIterations:undefined},'S{semana}',null],
+  ];
+  for(const [workspace,template,expected] of cases){
+    const source=sourcesOf(workspace)[0],plan=renamePlan(source.projectIterations ?? source.iterations,template);
+    const reasons=renameBlockReasons([{source,plan}],workspace);
+    if(expected){assert.match(reasons.join(' '),expected);assert.throws(()=>iterationRenames(workspace,{template}));}
+    else {assert.deepEqual(reasons,[]);assert.doesNotThrow(()=>iterationRenames(workspace,{template}));}
+  }
+  const sources=[{config:{project:'Missing'}},{config:{project:'Conflict'},projectIterations:[]}];
+  const reasons=renameBlockReasons(sources.map(source=>({source,plan:{rows:[],renames:[],problem:source===sources[1] ? 'Dos iteraciones tendrían el mismo nombre.' : ''}})),{mode:'azure',drafts:{1:{}}});
+  assert.equal(reasons.length,3);
+  assert.match(reasons[1],/Missing/);assert.match(reasons[2],/Conflict: Dos iteraciones/);
+  const undated={id:'folder',name:'Folder',path:'Project\\Folder'};
+  assert.match(renameBlockReasons([{source:base,plan:renamePlan([undated],'S{semana}')}],base)[0],/No hay iteraciones con fechas válidas/);
+});
 
 test('global settings preserve the explicit criterion, migrate legacy settings deterministically and isolate demo',()=>{
   const sources=[{id:'a'},{id:'b'}],data={mode:'azure',iterationTemplates:{a:'Semana {semana}',b:'Sprint {n}',demo:'Ejemplo {n}'}};
@@ -100,15 +128,27 @@ test('review UI has one global input, every project in details, visible original
   ]}};
   let section=app.slice(app.indexOf('const namingSources='),app.indexOf('function namingInput('));
   section=section.replace(/document.addEventListener\([^\n]+\n/,'');
-  const result=runInNewContext(section+'; ({html:namingSection(),name:proposedName(state.workspace.sources[0].iterations[0])})',{
-    ...helpers,inferIterationDates:(await import('../dist/iteration-dates.js')).inferIterationDates,state,localDay:()=> '2026-11-08',escape:s=>String(s??''),pendingCount:()=>0,
+  const {inferIterationDates}=await import('../dist/iteration-dates.js');
+  const render=()=>runInNewContext(section+'; ({html:namingSection(),name:proposedName(state.workspace.sources[0].iterations[0])})',{
+    ...helpers,inferIterationDates,state,localDay:()=> '2026-11-08',escape:s=>String(s??''),
+    date:value=>value ? new Date(value).toLocaleDateString('es',{day:'numeric',month:'short',timeZone:'UTC'}) : 'Sin fecha',
   });
+  const result=render();
   assert.equal((result.html.match(/data-naming="global"/g)??[]).length,1);
   assert.equal((result.html.match(/<details /g)??[]).length,2);
-  assert.match(result.html,/Fechas existentes: 2026-10-26 — 2026-11-06/);
-  assert.match(result.html,/Actual: Wrong/);
-  assert.match(result.html,/Propuesta: Semana 44-45/);
+  assert.match(result.html,/<span class="naming-dates">26 oct — 6 nov<\/span>/);
+  assert.match(result.html,/<s class="naming-from">Wrong<\/s>/);
+  assert.match(result.html,/<strong>Semana 44-45<\/strong>/);
   assert.equal(result.name,'Semana 44-45');
+  const button=html=>html.match(/<button[^>]*data-action="naming-apply"[^>]*>/)[0];
+  assert.doesNotMatch(button(result.html),/disabled|aria-describedby/);
+  state.workspace.sources[1].projectIterations=undefined;
+  const blocked=render().html;
+  assert.match(button(blocked),/disabled aria-describedby="naming-disabled-reason"/);
+  assert.match(blocked,/<small id="naming-disabled-reason" role="status">Actualiza el histórico completo antes de renombrar: Other\./);
+  state.workspace.sources[1].projectIterations=[second];
+  state.iterationTemplate='Invalid? {n}';
+  assert.match(render().html,/id="naming-disabled-reason"[^>]*>Project: El nombre no puede contener/);
 });
 
 test('legacy global migration is persisted once and stays stable when projects are reordered',async()=>{
