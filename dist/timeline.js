@@ -1,9 +1,10 @@
-// Timelines: chosen user stories laid out over the calendar, with their open tasks
+// Timelines: the user stories a filter leaves, laid out over the calendar, with their open tasks
 // below. Each person works through their own tasks one after another, in the order
 // of the timeline; tasks of different people run in parallel unless one is set to
 // go after another. Owners changed here are only a scenario until they are applied.
-import { memberKey, isExecutable, isCompleted, typeRank, hierarchy, ancestors, filterHierarchy } from './hierarchy.js';
-import { matchesQuery, normalize } from './search.js';
+import { memberKey, isExecutable, isCompleted, typeRank, hierarchy, ancestors } from './hierarchy.js';
+import { matchesQuery, compileQuery, normalize } from './search.js';
+import { EMPTY, matches as matchesCondition } from './maintenance-items.js';
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const number = value => new Intl.NumberFormat('es', { maximumFractionDigits: 1 }).format(value);
@@ -27,14 +28,78 @@ function openTasks(tree, id, ws) {
   if (node) walk(node);
   return result;
 }
+export const emptyFilter = () => ({ text: '', conditions: [] });
 export function newTimeline(id, name, start) {
-  return { id, name, start, stories: [], order: [], owners: {}, after: {}, storyAfter: {}, rates: {} };
+  return { id, name, start, stories: [], order: [], owners: {}, after: {}, storyAfter: {}, rates: {}, filter: emptyFilter() };
+}
+// Timelines saved when stories were chosen by hand keep exactly those, as a filter by ID.
+export function filterOf(timeline) {
+  if (timeline.filter) return timeline.filter;
+  return timeline.stories?.length ? { text: '', conditions: [{ field: 'System.Id', value: timeline.stories.map(id => `#${id}`).join(' | ') }] } : emptyFilter();
+}
+export const withFilter = timeline => timeline.filter ? timeline : { ...timeline, filter: filterOf(timeline) };
+
+// A timeline holds every open story its filter leaves, as the plan is now: what is
+// imported later joins it. The fields offered are those the stories fill, with the
+// epic and the feature above each one; few values are chosen from a list.
+const SELECT_LIMIT = 40;
+const titled = node => node ? `#${node.id} ${node.title}` : '';
+export const STORY_FIELDS = [
+  { ref: 'System.WorkItemType', name: 'Tipo', get: n => n.type },
+  { ref: 'System.State', name: 'Estado', get: n => n.state },
+  { ref: 'System.AssignedTo', name: 'Asignado', get: (n, c) => n.assignedTo ? c.names.get(n.assignedTo) ?? n.assigneeName ?? n.assignedTo : '' },
+  { ref: 'Microsoft.VSTS.Common.Priority', name: 'Prioridad', get: n => n.priority },
+  { ref: 'System.Tags', name: 'Etiquetas', get: n => (n.tags ?? []).join('; ') },
+  { ref: 'System.IterationPath', name: 'Iteración', get: n => n.iterationPath },
+  { ref: 'System.AreaPath', name: 'Área', get: n => n.areaPath },
+  { ref: 'System.TeamProject', name: 'Proyecto', get: n => n.project },
+  { ref: 'Microsoft.VSTS.Scheduling.StoryPoints', name: 'Puntos', get: n => n.points },
+  { ref: 'neo.epic', name: 'Épica', get: (n, c) => titled(c.up.find(a => typeRank(a) === 0)) },
+  { ref: 'neo.feature', name: 'Feature', get: (n, c) => titled(c.up.find(a => typeRank(a) === 1)) },
+  { ref: 'System.Title', name: 'Título', text: true, get: n => n.title },
+  { ref: 'System.Id', name: 'ID', text: true, placeholder: '#1001 | #1002', get: n => n.id },
+];
+// An ID is the whole number, with or without #: 12 is not part of 120.
+const sameId = (condition, id) => compileQuery(condition.value)?.(term => term.replace(/^#/, '') === String(id)) ?? true;
+export function storyFilter(ws, timeline) {
+  const tree = hierarchy(ws.effectiveItems), names = new Map((ws.members ?? []).map(m => [memberKey(m), m.displayName]));
+  const stories = [], walk = node => { if (isStory(node) && !isClosed(node, ws)) stories.push(node); node.children.forEach(walk); };
+  tree.roots.forEach(walk);
+  const rows = stories.map(node => {
+    const context = { up: ancestors(node.id, tree), names }, values = {};
+    for (const field of STORY_FIELDS) { const value = field.get(node, context); if (value !== null && value !== undefined && value !== '') values[field.ref] = String(value); }
+    return { node, values };
+  });
+  const controls = new Map();
+  for (const field of STORY_FIELDS) {
+    const values = new Set();
+    let empty = false;
+    for (const row of rows) {
+      const value = row.values[field.ref];
+      if (value === undefined) empty = true;
+      else (field.ref === 'System.Tags' ? value.split(';').map(v => v.trim()).filter(Boolean) : [value]).forEach(v => values.add(v));
+    }
+    if (!values.size) continue;
+    const options = [...values].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+    controls.set(field.ref, !field.text && options.length <= SELECT_LIMIT ? { field, kind: 'select', options, empty } : { field, kind: 'text' });
+  }
+  const filter = filterOf(timeline);
+  const active = (filter.conditions ?? []).filter(c => c.value && controls.has(c.field)).map(c => ({ ...c, kind: controls.get(c.field).kind }));
+  const text = row => normalize(`${row.node.id} #${row.node.id} ${Object.values(row.values).join(' ')}`);
+  const kept = rows.filter(row => matchesQuery(filter.text ?? '', text(row)) && active.every(c => c.field === 'System.Id' ? sameId(c, row.node.id) : matchesCondition(row, c)));
+  return { controls, total: rows.length, ids: kept.map(row => row.node.id) };
+}
+// The stories of a timeline in its order: the order saved goes first and what the
+// filter brings anew follows as in the backlog.
+export function timelineStories(ws, timeline) {
+  const known = new Map(timeline.stories.map((id, index) => [id, index]));
+  return [...storyFilter(ws, timeline).ids].sort((a, b) => (known.get(a) ?? 1e9) - (known.get(b) ?? 1e9));
 }
 
 // The stories of the timeline in its order, each with its open tasks in their order.
 export function timelineGroups(ws, timeline) {
   const tree = hierarchy(ws.effectiveItems), rank = new Map(timeline.order.map((id, index) => [id, index]));
-  return timeline.stories.map(id => tree.nodes.get(id)).filter(Boolean).map(story => ({
+  return timelineStories(ws, timeline).map(id => tree.nodes.get(id)).filter(Boolean).map(story => ({
     story, after: timeline.storyAfter?.[story.id] ?? '',
     tasks: openTasks(tree, story.id, ws).sort((a, b) => (rank.get(a.id) ?? 1e9) - (rank.get(b.id) ?? 1e9)).map(item => {
       const owner = Object.hasOwn(timeline.owners ?? {}, item.id) ? timeline.owners[item.id] : item.assignedTo || '';
@@ -217,35 +282,20 @@ export function zoomStep(width, step) {
   const next = step < 0 ? ZOOM_LEVELS.filter(level => level < width - 0.01).at(-1) : ZOOM_LEVELS.find(level => level > width + 0.01);
   return next ?? (step < 0 ? ZOOM_LEVELS[0] : ZOOM_LEVELS.at(-1));
 }
-const searchable = item => normalize(`${item.id} #${item.id} ${item.title} ${(item.tags ?? []).join(' ')} ${item.type} ${item.project ?? ''}`);
-// The backlog as in Planificación: projects, epics and features open down to the
-// stories, which are chosen one by one or all those below a branch at once. The
-// search keeps what matches and everything below a branch that matches.
-export function timelinePicker(ws, timeline, search = '', collapsed = new Set()) {
-  const tree = hierarchy(ws.effectiveItems), chosen = new Set(timeline.stories), query = search.trim();
-  const matches = node => !query || matchesQuery(query, searchable(node)) || ancestors(node.id, tree).some(parent => matchesQuery(query, searchable(parent)));
-  const roots = filterHierarchy(tree.roots, node => isStory(node) && (chosen.has(node.id) || !isClosed(node, ws)) && matches(node));
-  const below = node => isStory(node) ? [node.id] : node.children.flatMap(below);
-  const branch = (id, label, node, ids, children) => {
-    const all = ids.length && ids.every(i => chosen.has(i)), some = ids.some(i => chosen.has(i));
-    return `<details class="tl-branch" data-tl-branch="${escape(id)}" ${query || !collapsed.has(String(id)) ? 'open' : ''}><summary><span class="branch-chevron" aria-hidden="true">›</span><input type="checkbox" data-tl-stories="${ids.join(',')}" ${all ? 'checked' : ''} class="${some && !all ? 'partial' : ''}" aria-label="Todas las de ${escape(node?.title ?? label)}">${label}<small>${node ? `#${node.id} · ` : ''}${ids.length} US</small></summary><div class="tl-branch-children">${children}</div></details>`;
-  };
-  const row = node => {
-    const type = `<span class="node-type kind-${typeRank(node)}">${escape(node.type)}</span>`;
-    if (isStory(node)) {
-      const tasks = openTasks(tree, node.id, ws), hours = tasks.reduce((sum, t) => sum + (hoursOf(t) ?? 0), 0);
-      return `<label class="tl-choice ${chosen.has(node.id) ? 'chosen' : ''}"><input type="checkbox" data-tl-story="${node.id}" ${chosen.has(node.id) ? 'checked' : ''}>${type}<span class="tl-choice-title">${escape(node.title)}</span><small>#${node.id}${node.contextOnly ? ' · contexto' : ''}</small><span class="tl-choice-hours">${tasks.length ? `${tasks.length} · ${number(hours)} h` : 'Sin tareas'}</span></label>`;
-    }
-    return branch(node.id, `${type}<span class="tl-choice-title">${escape(node.title)}</span>`, node, below(node), node.children.map(row).join(''));
-  };
-  const empty = `<p class="tl-none">${query ? `Nada coincide con «${escape(query)}».` : 'No hay user stories abiertas en la planificación importada.'}</p>`;
-  if (!ws.sources) return roots.map(row).join('') || empty;
-  // With several projects, each project is the top parent of its own backlog.
-  const projects = ws.sources.map(source => {
-    const own = roots.filter(node => node.sourceId === source.id);
-    return own.length ? branch(`project:${source.id}`, `<span class="node-type kind-project">Proyecto</span><span class="tl-choice-title">${escape(source.config.project)}</span>`, null, own.flatMap(below), own.map(row).join('')) : '';
+// The filter of a timeline: words to search and a condition per field added.
+function filterBar(found, filter) {
+  const used = new Set(filter.conditions.map(c => c.field));
+  const chips = filter.conditions.map((condition, index) => {
+    const control = found.controls.get(condition.field);
+    if (!control) return '';
+    const name = escape(control.field.name), attrs = `data-tl-filter="condition" data-index="${index}" aria-label="${name}"`;
+    const option = (value, label) => `<option value="${escape(value)}" ${condition.value === value ? 'selected' : ''}>${escape(label)}</option>`;
+    const input = control.kind === 'text' ? `<input type="search" ${attrs} value="${escape(condition.value)}" placeholder="${escape(control.field.placeholder ?? 'Contiene…')}" autocomplete="off">`
+      : `<select ${attrs}>${option('', 'Todos')}${control.options.map(value => option(value, value)).join('')}${control.empty ? option(EMPTY, '(vacío)') : ''}</select>`;
+    return `<span class="field-chip${condition.value ? ' active' : ''}"><label><span>${name}</span>${input}</label><button type="button" class="chip-remove" data-action="tl-filter-remove" data-index="${index}" aria-label="Quitar ${name}">×</button></span>`;
   }).join('');
-  return projects + roots.filter(node => !ws.sources.some(source => source.id === node.sourceId)).map(row).join('') || empty;
+  const available = [...found.controls.values()].map(c => c.field).filter(f => !used.has(f.ref));
+  return `<input type="search" class="search" data-tl-filter="text" aria-label="Buscar" placeholder="Buscar" value="${escape(filter.text)}" autocomplete="off" spellcheck="false">${chips}${available.length ? `<select class="field-add" data-tl-filter-add aria-label="Filtrar por campo"><option value="">+ Campo</option>${available.map(f => `<option value="${escape(f.ref)}">${escape(f.name)}</option>`).join('')}</select>` : ''}<span class="maintenance-count" role="status" title="User stories abiertas que deja el filtro">${found.ids.length === found.total ? found.total : `${found.ids.length} de ${found.total}`}</span>`;
 }
 
 function afterOptions(groups, self, story, value) {
@@ -285,7 +335,8 @@ export function timelineView(ws, ui, { memberName, taskLink }) {
   const facts = groups.length ? [plan.hours ? `Fin ${shortDate(dayAt(timeline.start, plan.end))}` : '', `${number(plan.hours)} h`, plan.unestimated ? `${plan.unestimated} sin estimar` : '', plan.loops ? `${plan.loops} en bucle` : ''].filter(Boolean) : [];
 
   const toolbar = `<div class="tl-toolbar"><input class="tl-name" data-tl-field="name" value="${escape(timeline.name)}" maxlength="120" aria-label="Nombre de la línea temporal"><label class="tl-start">Inicio <input type="date" data-tl-field="start" value="${escape(timeline.start)}" required></label><span class="tl-facts">${facts.map(f => `<span>${escape(f)}</span>`).join('')}</span>${changed ? `<button type="button" class="button small primary" data-action="tl-apply-owners" title="Guardar los responsables cambiados como cambios locales, pendientes de sincronizar">Aplicar responsables · ${changed}</button>` : ''}<button type="button" class="button small ${ui.confirmDelete ? 'danger' : ''}" data-action="tl-delete">${ui.confirmDelete ? '¿Eliminar?' : 'Eliminar'}</button></div>`;
-  const picker = `<details class="tl-picker" ${ui.pickerOpen ?? !groups.length ? 'open' : ''} data-tl-picker><summary>User stories <span class="count">${groups.length}</span></summary><div class="tl-picker-tools"><input class="search" data-tl-search placeholder="Buscar rama o user story" aria-label="Buscar en el backlog" value="${escape(ui.search ?? '')}"><button type="button" class="button small" data-action="tl-expand">Expandir</button><button type="button" class="button small" data-action="tl-collapse">Plegar</button>${ws.mode === 'azure' ? '<button type="button" class="button small" data-action="download-hierarchy" title="Trae de Azure DevOps las tareas y la jerarquía. Tus cambios locales se conservan y siguen pendientes de sincronizar.">Descargar jerarquía</button>' : ''}</div>${ws.mode === 'azure' ? '<div id="backlog-progress" hidden></div>' : ''}<div class="tl-choices" id="tl-choices">${timelinePicker(ws, timeline, ui.search ?? '', ui.collapsed)}</div></details>`;
+  const download = ws.mode === 'azure' ? '<button type="button" class="button small" data-action="download-hierarchy" title="Trae de Azure DevOps las tareas y la jerarquía. Tus cambios locales se conservan y siguen pendientes de sincronizar.">Descargar jerarquía</button>' : '';
+  const picker = `<details class="tl-picker" ${ui.pickerOpen ?? true ? 'open' : ''} data-tl-picker><summary>User stories <span class="count">${groups.length}</span></summary><div class="tl-picker-tools tl-filters">${filterBar(storyFilter(ws, timeline), filterOf(timeline))}${download}</div>${ws.mode === 'azure' ? '<div id="backlog-progress" hidden></div>' : ''}</details>`;
   const people = owners.length ? `<div class="tl-people" aria-label="Personas">${owners.map(owner => {
     const p = plan.people.get(owner), rate = timeline.rates?.[owner];
     return `<div class="tl-person" style="${style(owner)}"><span class="tl-avatar" aria-hidden="true">${owner ? escape(initials(memberName(owner))) : '?'}</span><span class="tl-person-name">${escape(owner ? memberName(owner) : 'Sin asignar')}<small>${number(p.hours)} h · ${p.hours ? shortDate(dayAt(timeline.start, p.end)) : '—'}</small></span><label class="tl-rate" title="Horas al día en esta línea temporal; vacío usa su capacidad"><input type="number" min="0" max="24" step="0.5" data-tl-rate="${escape(owner)}" value="${rate ?? ''}" placeholder="${number(capacity.usual(owner))}" aria-label="Horas al día de ${escape(owner ? memberName(owner) : 'sin asignar')}">h/d</label>${owner ? `<button type="button" class="tl-vac-button ${ui.vacationsFor === owner ? 'active' : ''}" data-action="tl-vacations" data-who="${escape(owner)}" aria-pressed="${ui.vacationsFor === owner}" title="Vacaciones de ${escape(memberName(owner))} en estas fechas">☀ ${shownDays(vacationSpans(owner))} d</button>` : ''}</div>`;
@@ -313,7 +364,7 @@ export function timelineView(ws, ui, { memberName, taskLink }) {
   const memberOptions = owner => `<option value="" ${owner === '' ? 'selected' : ''}>Sin asignar</option>${(ws.members ?? []).map(m => `<option value="${escape(memberKey(m))}" ${memberKey(m) === owner ? 'selected' : ''}>${escape(m.displayName)}</option>`).join('')}${owner && !(ws.members ?? []).some(m => memberKey(m) === owner) ? `<option value="${escape(owner)}" selected>${escape(memberName(owner))}</option>` : ''}`;
   const rows = groups.map(g => {
     const s = plan.stories.get(g.story.id);
-    const storyRow = `<div class="tl-row tl-story-row" data-tl-row="story:${g.story.id}"><div class="tl-label"><button type="button" class="tl-handle" draggable="true" data-tl-drag="story:${g.story.id}" aria-label="Mover #${g.story.id}; flechas arriba y abajo" title="Arrastra para cambiar el orden">⋮⋮</button><span class="tl-title" title="${escape(g.story.title)}"><span class="node-type kind-2">${escape(g.story.type)}</span>${escape(g.story.title)} <small>${taskLink(g.story)}</small></span><span class="tl-hours">${number(s.hours ?? 0)}</span><span class="tl-who">${g.tasks.length ? escape(range(dayFrom(timeline.start, s.start), dayAt(timeline.start, s.end))) : 'Sin tareas abiertas'}</span><select data-tl-story-after="${g.story.id}" aria-label="#${g.story.id} empieza después de" class="${g.after ? 'set' : ''}">${afterOptions(groups, null, g.story.id, g.after)}</select><button type="button" class="tl-remove" data-action="tl-remove-story" data-story="${g.story.id}" aria-label="Quitar #${g.story.id}" title="Quitar de la línea temporal">×</button></div><div class="tl-track">${g.tasks.length && s.end > s.start ? `<div class="tl-span" style="left:${s.start * dayWidth}px;width:${(s.end - s.start) * dayWidth}px"></div>` : ''}</div></div>`;
+    const storyRow = `<div class="tl-row tl-story-row" data-tl-row="story:${g.story.id}"><div class="tl-label"><button type="button" class="tl-handle" draggable="true" data-tl-drag="story:${g.story.id}" aria-label="Mover #${g.story.id}; flechas arriba y abajo" title="Arrastra para cambiar el orden">⋮⋮</button><span class="tl-title" title="${escape(g.story.title)}"><span class="node-type kind-2">${escape(g.story.type)}</span>${escape(g.story.title)} <small>${taskLink(g.story)}</small></span><span class="tl-hours">${number(s.hours ?? 0)}</span><span class="tl-who">${g.tasks.length ? escape(range(dayFrom(timeline.start, s.start), dayAt(timeline.start, s.end))) : 'Sin tareas abiertas'}</span><select data-tl-story-after="${g.story.id}" aria-label="#${g.story.id} empieza después de" class="${g.after ? 'set' : ''}">${afterOptions(groups, null, g.story.id, g.after)}</select></div><div class="tl-track">${g.tasks.length && s.end > s.start ? `<div class="tl-span" style="left:${s.start * dayWidth}px;width:${(s.end - s.start) * dayWidth}px"></div>` : ''}</div></div>`;
     return storyRow + g.tasks.map(t => {
       const p = plan.tasks.get(t.id), name = t.owner ? memberName(t.owner) : 'Sin asignar';
       const classes = [t.estimated ? '' : 'unestimated', p.loop ? 'loop' : '', p.waits ? 'waits' : '', p.overflow ? 'overflow' : '', t.owner ? '' : 'unassigned'].filter(Boolean).join(' ');

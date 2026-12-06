@@ -6,10 +6,18 @@ const entries = (value, keep) => Object.fromEntries(Object.entries(value && type
 const isId = key => /^-?\d{1,12}$/.test(key);
 const isRef = value => typeof value === 'string' && /^[ts]:-?\d{1,12}$/.test(value);
 
+// The filter of a timeline: its words and a value per field (a list of IDs may be long);
+// the fields are read on screen.
+function cleanFilter(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const conditions = (Array.isArray(value.conditions) ? value.conditions : []).filter(c => typeof c?.field === 'string' && c.field && c.field.length <= 200 && typeof c.value === 'string').slice(0, 20);
+  return { text: String(value.text ?? '').slice(0, 200), conditions: conditions.map(c => ({ field: c.field, value: c.value.slice(0, 20000) })) };
+}
 export function cleanTimeline(input) {
   const id = input?.id, start = String(input?.start ?? '');
   if (typeof id !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(id)) throw new Error('Línea temporal no válida.');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !Number.isFinite(Date.parse(`${start}T00:00:00Z`))) throw new Error('Indica una fecha de inicio válida.');
+  const filter = cleanFilter(input.filter);
   return {
     id, name: String(input.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'Línea temporal', start,
     stories: ids(input.stories), order: ids(input.order),
@@ -17,6 +25,7 @@ export function cleanTimeline(input) {
     after: entries(input.after, ([key, value]) => isId(key) && isRef(value)),
     storyAfter: entries(input.storyAfter, ([key, value]) => isId(key) && isRef(value)),
     rates: entries(input.rates, ([key, value]) => key.length <= 255 && typeof value === 'number' && value > 0 && value <= 24),
+    ...(filter ? { filter } : {}),
   };
 }
 export function saveTimeline(list, input) {

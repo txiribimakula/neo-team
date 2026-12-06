@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { timelineGroups, capacityModel, scheduleTimeline, timelinePicker, newTimeline, dayAt, dayFrom, timelineView, easter, defaultHolidays, defaultVacations, editableRanges, storeRanges, resetRanges, isDefault, zoomStep } from '../dist/timeline.js';
+import { timelineGroups, timelineStories, storyFilter, emptyFilter, filterOf, withFilter, capacityModel, scheduleTimeline, newTimeline, dayAt, dayFrom, timelineView, easter, defaultHolidays, defaultVacations, editableRanges, storeRanges, resetRanges, isDefault, zoomStep } from '../dist/timeline.js';
 import { cleanTimeline, saveTimeline, removeTimeline, cleanVacations } from '../server/timelines.js';
 
 // Monday 2 November 2026: two weeks of one iteration, Ana 6 h/day and Luis 4 h/day.
@@ -24,7 +24,9 @@ const workspace = () => ({
   ],
 });
 const plan = (ws, timeline) => scheduleTimeline(timelineGroups(ws, timeline), capacityModel(ws, timeline));
-const base = () => ({ ...newTimeline('t1', 'Q4', '2026-11-02'), stories: [1, 2] });
+// A filter by ID keeps exactly some stories.
+const only = (...ids) => ({ text: '', conditions: [{ field: 'System.Id', value: ids.map(id => `#${id}`).join(' | ') }] });
+const base = () => ({ ...newTimeline('t1', 'Q4', '2026-11-02'), stories: [1, 2], filter: only(1, 2) });
 
 test('one person works through their tasks in order; others run in parallel', () => {
   const ws = workspace(), result = plan(ws, base());
@@ -67,7 +69,7 @@ test('a task can wait for a task or a whole story of another one', () => {
 });
 
 test('days off, weekends and rates move the work', () => {
-  const ws = workspace(), timeline = { ...base(), stories: [2], owners: { 21: 'luis@x' } };
+  const ws = workspace(), timeline = { ...base(), stories: [2], filter: only(2), owners: { 21: 'luis@x' } };
   ws.effectiveItems.find(i => i.id === 21).remainingWork = 8;
   // Monday 4 h, Tuesday off, Wednesday 4 h.
   assert.equal(plan(ws, timeline).tasks.get(21).end, 3);
@@ -87,32 +89,34 @@ test('a loop of predecessors is broken instead of hanging', () => {
   assert.equal(result.loops, 1);
 });
 
-test('the backlog to choose from shows branches down to the stories, as in Planificación', () => {
+test('the filter finds every kind of story, by ID too, and timelines chosen by hand keep their stories', () => {
   const ws = workspace();
   ws.effectiveItems.push(
     { id: 5, type: 'Feature', title: 'Pagos', state: 'Active' },
     { id: 6, type: 'Historia de usuario', title: 'Cobro con tarjeta', parent: 5, state: 'Nuevo', contextOnly: true },
     { id: 61, type: 'Task', title: 'Pasarela', parent: 6, state: 'New', remainingWork: 5, assignedTo: 'ana@x' },
     { id: 7, type: 'Requisito', title: 'Sin tareas', parent: 5, state: 'New' },
+    { id: 16, type: 'User Story', title: 'Otra', state: 'New', priority: 3 },
   );
   ws.effectiveItems.find(i => i.id === 1).parent = 5;
-  const timeline = { ...base(), stories: [6] }, html = timelinePicker(ws, timeline);
-  assert.match(html, /data-tl-branch="5"/);
-  assert.match(html, /data-tl-stories="1,6,7"/);
-  assert.match(html, /class="partial"/);
-  assert.match(html, /data-tl-story="6" checked/);
-  assert.match(html, /#6 · contexto/);
-  assert.match(html, /data-tl-story="7"/);
-  assert.match(html, /data-tl-story="2"/);
-  assert.doesNotMatch(html, /data-tl-story="3"/);
-  assert.doesNotMatch(html, /data-tl-story="61"/);
-  // A matching branch keeps everything below it; otherwise only what matches.
-  assert.match(timelinePicker(ws, timeline, 'pagos'), /data-tl-story="7"/);
-  const card = timelinePicker(ws, timeline, 'tarjeta');
-  assert.match(card, /data-tl-story="6"/);
-  assert.doesNotMatch(card, /data-tl-story="7"/);
-  assert.match(timelinePicker(ws, timeline, 'nada así'), /Nada coincide/);
-  assert.equal(plan(ws, timeline).tasks.get(61).end, 1 - 1 / 6);
+  const timeline = newTimeline('t1', 'Q4', '2026-11-02');
+  // A new timeline takes every open story, in the order of the backlog; neither closed ones nor tasks.
+  assert.deepEqual(timeline.filter, emptyFilter());
+  assert.deepEqual(timelineStories(ws, timeline), [1, 6, 7, 2, 16]);
+  // An ID is the whole number: 6 is not part of 16 nor 61.
+  assert.deepEqual(timelineStories(ws, { ...timeline, filter: only(6, 7) }), [6, 7]);
+  assert.deepEqual(timelineStories(ws, { ...timeline, filter: { text: '', conditions: [{ field: 'System.Id', value: '6' }] } }), [6]);
+  assert.equal(storyFilter(ws, timeline).controls.get('System.Id').kind, 'text');
+  // A timeline saved with stories chosen by hand keeps them, in its order.
+  const old = { ...timeline, stories: [7, 6] };
+  delete old.filter;
+  assert.deepEqual(filterOf(old), only(7, 6));
+  assert.deepEqual(timelineStories(ws, old), [7, 6]);
+  assert.deepEqual(withFilter(old).filter, only(7, 6));
+  const none = { ...timeline, stories: [] };
+  delete none.filter;
+  assert.deepEqual(withFilter(none).filter, emptyFilter());
+  assert.equal(plan(ws, { ...timeline, filter: only(6) }).tasks.get(61).end, 1 - 1 / 6);
 });
 
 test('the view lays out stories, tasks and people', () => {
@@ -139,6 +143,57 @@ test('saved timelines are validated', () => {
   assert.equal(list.length, 1);
   assert.equal(list[0].name, 'Otro');
   assert.deepEqual(removeTimeline(list, 'abc'), []);
+});
+
+test('a timeline by filter holds every open story the filter leaves, as the plan changes', () => {
+  const ws = workspace();
+  ws.effectiveItems.push(
+    { id: 100, type: 'Epic', title: 'Pagos', state: 'New' },
+    { id: 101, type: 'Feature', title: 'Tarjeta', parent: 100, state: 'New' },
+    { id: 4, type: 'User Story', title: 'Cobro', parent: 101, state: 'New', tags: ['web', 'q1'], assignedTo: 'luis@x', iterationPath: 'P\\S2' },
+    { id: 41, type: 'Task', title: 'Pasarela', parent: 4, state: 'New', remainingWork: 5, assignedTo: 'luis@x' },
+  );
+  ws.effectiveItems[0].tags = ['web'];
+  const timeline = { ...newTimeline('t1', 'Q4', '2026-11-02'), filter: emptyFilter() };
+  // Without conditions: every open story in the order of the backlog, closed ones left out.
+  assert.deepEqual(timelineStories(ws, timeline), [4, 1, 2]);
+  const found = storyFilter(ws, timeline);
+  assert.equal(found.total, 3);
+  assert.deepEqual(found.controls.get('System.Tags').options, ['q1', 'web']);
+  assert.deepEqual(found.controls.get('neo.epic').options, ['#100 Pagos']);
+  assert.equal(found.controls.get('System.AssignedTo').options[0], 'Luis Gil');
+  assert.equal(found.controls.get('System.Title').kind, 'text');
+  assert.equal(found.controls.has('System.AreaPath'), false);
+  // A tag, an epic, an empty field, text in a field and words searched.
+  assert.deepEqual(timelineStories(ws, { ...timeline, filter: { text: '', conditions: [{ field: 'System.Tags', value: 'web' }] } }), [4, 1]);
+  assert.deepEqual(timelineStories(ws, { ...timeline, filter: { text: '', conditions: [{ field: 'neo.epic', value: '#100 Pagos' }] } }), [4]);
+  assert.deepEqual(timelineStories(ws, { ...timeline, filter: { text: '', conditions: [{ field: 'neo.epic', value: '__empty__' }] } }), [1, 2]);
+  assert.deepEqual(timelineStories(ws, { ...timeline, filter: { text: '', conditions: [{ field: 'System.Title', value: 'alta | baja' }] } }), [1, 2]);
+  assert.deepEqual(timelineStories(ws, { ...timeline, filter: { text: 'tarjeta', conditions: [] } }), [4]);
+  // An unknown field or an empty value narrows nothing.
+  assert.deepEqual(timelineStories(ws, { ...timeline, filter: { text: '', conditions: [{ field: 'x', value: 'y' }, { field: 'System.Tags', value: '' }] } }), [4, 1, 2]);
+  // The order saved first, then what the filter brings anew; stories saved but left out are not shown.
+  assert.deepEqual(timelineStories(ws, { ...timeline, stories: [4, 3, 2] }), [4, 2, 1]);
+  assert.deepEqual(timelineGroups(ws, { ...timeline, stories: [4] }).map(g => g.story.id), [4, 1, 2]);
+  // A new story imported later joins it.
+  ws.effectiveItems.push({ id: 5, type: 'User Story', title: 'Nueva', state: 'New', tags: ['web'] });
+  assert.deepEqual(timelineStories(ws, { ...timeline, filter: { text: '', conditions: [{ field: 'System.Tags', value: 'web' }] } }), [4, 1, 5]);
+  // On screen: the filter instead of the backlog, and no way to drop a story by hand.
+  const html = timelineView(ws, { list: [{ ...timeline, filter: { text: '', conditions: [{ field: 'System.Tags', value: 'web' }] } }], id: 't1' }, { memberName: v => v, taskLink: item => `#${item.id}` });
+  assert.match(html, /data-tl-filter="condition"/);
+  assert.match(html, /data-tl-filter-add/);
+  assert.match(html, /3 de 4/);
+  assert.doesNotMatch(html, /id="tl-choices"/);
+  assert.doesNotMatch(html, /tl-remove-story/);
+  assert.doesNotMatch(html, /A mano/);
+});
+
+test('a saved filter keeps only its words and conditions', () => {
+  const clean = cleanTimeline({ id: 'f', start: '2026-11-02', filter: { text: 7, conditions: [{ field: 'System.Tags', value: 'web' }, { field: '', value: 'x' }, { field: 'a', value: 3 }], extra: 1 } });
+  assert.deepEqual(clean.filter, { text: '7', conditions: [{ field: 'System.Tags', value: 'web' }] });
+  assert.equal('filter' in cleanTimeline({ id: 'f', start: '2026-11-02', filter: [] }), false);
+  const ids = Array.from({ length: 2000 }, (_, i) => `#${1000 + i}`).join(' | ');
+  assert.equal(cleanTimeline({ id: 'f', start: '2026-11-02', filter: { conditions: [{ field: 'System.Id', value: ids }] } }).filter.conditions[0].value, ids);
 });
 
 test('invented holidays and vacations follow the usual Spanish calendar', () => {

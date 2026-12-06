@@ -11,7 +11,7 @@ import { pipelinesView, filterPipelines, analysesOf } from './pipelines.js';
 import { jiraView, ticketDetail, ticketHead, settingsFrom as jiraSettingsFrom, settingsView as jiraSettingsView, SETTINGS_SUBMIT as JIRA_SETTINGS_SUBMIT, learningsForm, pendingComments, commentPrompt, COLUMNS as JIRA_COLUMNS } from './jira.js';
 import { matchesQuery, compileQuery } from './search.js';
 import { planningJiraView, parentOptions, PLANNING_JIRA_TABS } from './planning-jira.js';
-import { timelineView, timelinePicker, timelineGroups, newTimeline, editableRanges, storeRanges, resetRanges, addDay, zoomStep, DAY_WIDTH } from './timeline.js';
+import { timelineView, timelineGroups, timelineStories, withFilter, newTimeline, editableRanges, storeRanges, resetRanges, addDay, zoomStep, DAY_WIDTH } from './timeline.js';
 import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange } from './sprint-name.js';
 import { hierarchy, ancestors, filterHierarchy, isExecutable, typeRank, hasPlanningCapacity, estimateFields, previousIteration, currentIteration, hasEnded, completedState, isCompleted, markSnapshot, localDay } from './hierarchy.js';
 const localFolderOf = el => localFolder(state, el.dataset.project, el.dataset.repository);
@@ -2267,15 +2267,13 @@ async function switchMode(mode) {
 }
 // Líneas temporales: the list is edited here at once and saved in the background, so
 // reordering and trying owners never waits for the server.
-let timelineUi = { list: null, scope: null, id: null, search: '', pickerOpen: undefined, confirmDelete: false, collapsed: new Set(), vacations: {}, vacationsFor: null, years: [], zoom: DAY_WIDTH, dayWidth: DAY_WIDTH, fitWidth: 0 };
+let timelineUi = { list: null, scope: null, id: null, pickerOpen: undefined, confirmDelete: false, vacations: {}, vacationsFor: null, years: [], zoom: DAY_WIDTH, dayWidth: DAY_WIDTH, fitWidth: 0 };
 // The zoom is a preference of this browser: pixels per day, or "fit" to see it all.
 try { const saved = localStorage.getItem('neo-team:timeline-zoom'); if (saved === 'fit' || Number(saved) > 0) timelineUi.zoom = saved === 'fit' ? 'fit' : Number(saved); } catch { /* The default zoom applies. */ }
-// A branch with only some of its stories chosen shows its box half marked.
-const markPartialBranches = () => document.querySelectorAll('[data-tl-stories].partial').forEach(box => { box.indeterminate = true; });
 const timelineDirty = new Set();
 let timelineSaveTimer, timelineDragging = null;
 function timelineList() {
-  if (timelineUi.scope !== state.mode || !timelineUi.list) Object.assign(timelineUi, { list: structuredClone(state.timelines ?? []), vacations: structuredClone(state.vacations ?? {}), vacationsFor: null, scope: state.mode, confirmDelete: false });
+  if (timelineUi.scope !== state.mode || !timelineUi.list) Object.assign(timelineUi, { list: structuredClone(state.timelines ?? []).map(withFilter), vacations: structuredClone(state.vacations ?? {}), vacationsFor: null, scope: state.mode, confirmDelete: false });
   return timelineUi.list;
 }
 const currentTimeline = () => { const list = timelineList(); return list.find(t => t.id === timelineUi.id) ?? list[0] ?? null; };
@@ -2288,7 +2286,6 @@ function renderTimelines(focus = '') {
   timelineList();
   timelineUi.id = currentTimeline()?.id ?? null;
   $('#app').innerHTML = timelineView(state.workspace, timelineUi, { memberName, taskLink: item => taskId(item) });
-  markPartialBranches();
   const next = $('[data-tl-scroll]');
   if (next) { next.scrollLeft = left; next.scrollTop = top; }
   if (focus) $(focus)?.focus({ preventScroll: true });
@@ -2351,7 +2348,7 @@ function changeTimeline(mutate, focus = '') {
 }
 // A story goes before or after another; a task before or after one of its own story.
 function moveTimelineStory(timeline, id, target, after) {
-  const stories = timeline.stories.filter(s => s !== id), index = stories.indexOf(target);
+  const stories = timelineStories(state.workspace, timeline).filter(s => s !== id), index = stories.indexOf(target);
   stories.splice(index < 0 ? stories.length : index + (after ? 1 : 0), 0, id);
   timeline.stories = stories;
 }
@@ -2385,7 +2382,7 @@ const clearTimelineDrop = () => document.querySelectorAll('.tl-drop-before, .tl-
 function moveTimelineByKey(handle, step) {
   const ref = timelineRef(handle.dataset.tlDrag), selector = `[data-tl-drag="${handle.dataset.tlDrag}"]`;
   changeTimeline(t => {
-    if (ref.kind === 'story') { const index = t.stories.indexOf(ref.id), target = t.stories[index + step]; if (target !== undefined) moveTimelineStory(t, ref.id, target, step > 0); return; }
+    if (ref.kind === 'story') { const stories = timelineStories(state.workspace, t), index = stories.indexOf(ref.id), target = stories[index + step]; if (target !== undefined) moveTimelineStory(t, ref.id, target, step > 0); return; }
     const ids = timelineGroups(state.workspace, t).find(g => g.story.id === ref.story)?.tasks.map(x => x.id) ?? [], target = ids[ids.indexOf(ref.id) + step];
     if (target !== undefined) moveTimelineTask(t, ref.id, ref.story, target, step > 0);
   }, selector);
@@ -2415,14 +2412,29 @@ async function applyTimelineOwners() {
   changeTimeline(t => { for (const task of changed) delete t.owners[task.id]; });
   toast(`${plural(changed.length, 'responsable')} guardado${changed.length === 1 ? '' : 's'} en local. Pendiente de sincronizar en Planificación.`);
 }
+// The filter of a timeline: what is typed applies after a pause, keeping the caret.
+let timelineFilterTimer;
+function setTimelineFilter(el) {
+  const timeline = currentTimeline();
+  if (!timeline?.filter) return;
+  const kind = el.dataset.tlFilter, index = Number(el.dataset.index), value = el.value.slice(0, kind === 'text' ? 200 : 20000);
+  const current = kind === 'text' ? timeline.filter.text : timeline.filter.conditions[index]?.value;
+  if (current === undefined || current === value) return;
+  const selector = kind === 'text' ? '[data-tl-filter="text"]' : `[data-tl-filter="condition"][data-index="${index}"]`, typing = document.activeElement === el;
+  const caret = typing && el.tagName === 'INPUT' ? el.selectionStart : null;
+  timelineUi.pickerOpen = true;
+  changeTimeline(t => { t.filter = kind === 'text' ? { ...t.filter, text: value } : { ...t.filter, conditions: t.filter.conditions.map((c, i) => i === index ? { ...c, value } : c) }; }, typing ? selector : '');
+  if (caret !== null) $(selector)?.setSelectionRange?.(caret, caret);
+}
 // Fields of the timeline, saved as they change.
 function timelineChange(el) {
-  if ('tlStory' in el.dataset) { const id = Number(el.dataset.tlStory); timelineUi.pickerOpen = true; changeTimeline(t => { t.stories = el.checked ? [...t.stories.filter(s => s !== id), id] : t.stories.filter(s => s !== id); }, `[data-tl-story="${id}"]`); return true; }
-  if ('tlStories' in el.dataset) {
-    const ids = el.dataset.tlStories.split(',').filter(Boolean).map(Number), focus = `[data-tl-stories="${el.dataset.tlStories}"]`;
+  if ('tlFilterAdd' in el.dataset) {
+    const field = el.value, index = currentTimeline()?.filter?.conditions.length ?? 0;
+    if (!field) return true;
     timelineUi.pickerOpen = true;
-    changeTimeline(t => { t.stories = el.checked ? [...t.stories, ...ids.filter(id => !t.stories.includes(id))] : t.stories.filter(id => !ids.includes(id)); }, focus); return true;
+    changeTimeline(t => { t.filter = { ...t.filter, conditions: [...t.filter.conditions, { field, value: '' }] }; }, `[data-tl-filter="condition"][data-index="${index}"]`); return true;
   }
+  if ('tlFilter' in el.dataset) { clearTimeout(timelineFilterTimer); setTimelineFilter(el); return true; }
   if (el.dataset.tlVac) {
     const index = Number(el.dataset.index), field = el.dataset.tlVac, value = field === 'name' ? el.value.replace(/\s+/g, ' ').trim().slice(0, 60) : el.value;
     if (field !== 'name' && !/^\d{4}-\d{2}-\d{2}$/.test(value)) { renderTimelines(); return true; }
@@ -2464,8 +2476,8 @@ const actions = {
   'tl-new': () => {
     const list = timelineList(), id = crypto.randomUUID();
     list.push(newTimeline(id, `Línea temporal ${list.length + 1}`, localDay()));
-    Object.assign(timelineUi, { id, confirmDelete: false, pickerOpen: true, search: '' });
-    render(); queueTimelineSave(id); $('[data-tl-search]')?.focus();
+    Object.assign(timelineUi, { id, confirmDelete: false, pickerOpen: true });
+    render(); queueTimelineSave(id); $('[data-tl-filter="text"]')?.focus();
   },
   'tl-delete': async () => {
     const timeline = currentTimeline();
@@ -2475,8 +2487,6 @@ const actions = {
     Object.assign(timelineUi, { id: timelineUi.list[0]?.id ?? null, confirmDelete: false, pickerOpen: undefined });
     render(); await request('/api/timeline', { remove: timeline.id });
   },
-  'tl-expand': () => { timelineUi.collapsed.clear(); timelineUi.pickerOpen = true; renderTimelines('[data-action="tl-expand"]'); },
-  'tl-collapse': () => { document.querySelectorAll('[data-tl-branch]').forEach(el => timelineUi.collapsed.add(el.dataset.tlBranch)); timelineUi.pickerOpen = true; renderTimelines('[data-action="tl-collapse"]'); },
   'tl-vacations': el => { timelineUi.vacationsFor = timelineUi.vacationsFor === el.dataset.who ? null : el.dataset.who; renderTimelines(`[data-action="tl-vacations"][data-who="${CSS.escape(el.dataset.who)}"]`); },
   'tl-vac-close': () => { const who = timelineUi.vacationsFor; timelineUi.vacationsFor = null; renderTimelines(`[data-action="tl-vacations"][data-who="${CSS.escape(who ?? '')}"]`); },
   'tl-vac-add': () => {
@@ -2495,7 +2505,7 @@ const actions = {
     const focus = 'fit' in el.dataset ? '[data-action="tl-zoom"][data-fit]' : 'reset' in el.dataset ? '[data-action="tl-zoom"][data-fit]' : `[data-action="tl-zoom"][data-step="${el.dataset.step}"]`;
     setTimelineZoom(zoom, focus);
   },
-  'tl-remove-story': el => changeTimeline(t => { t.stories = t.stories.filter(id => id !== Number(el.dataset.story)); }),
+  'tl-filter-remove': el => { const index = Number(el.dataset.index); timelineUi.pickerOpen = true; changeTimeline(t => { t.filter = { ...t.filter, conditions: t.filter.conditions.filter((_, i) => i !== index) }; }, '[data-tl-filter="text"]'); },
   'tl-apply-owners': applyTimelineOwners,
   'open-maintenance': () => openMaintenance(),
   'pj-connect': () => openMaintenance(),
@@ -3011,7 +3021,7 @@ document.addEventListener('change',async event=>{
 document.addEventListener('input',event=>{
   if ('pipelineFilter' in (event.target.dataset ?? {})) { filterPipelines(pipelineUi, event.target.value); return; }
   if (event.target.dataset?.pjDraft && pjUi.draft) { pjUi.draft[event.target.dataset.pjDraft] = event.target.value; return; }
-  if ('tlSearch' in (event.target.dataset ?? {})) { timelineUi.search = event.target.value; const timeline = currentTimeline(); if (timeline) { $('#tl-choices').innerHTML = timelinePicker(state.workspace, timeline, timelineUi.search, timelineUi.collapsed); markPartialBranches(); } return; }
+  if (event.target.dataset?.tlFilter && event.target.tagName === 'INPUT') { const el = event.target; clearTimeout(timelineFilterTimer); timelineFilterTimer = setTimeout(() => setTimelineFilter(el), 300); return; }
   if (event.target.dataset?.personNote!==undefined) noteDrafts[event.target.dataset.personNote]=event.target.value;
   if (event.target.id === 'maintenance-type') {
     const form = $('#maintenance-settings-form');
@@ -3040,7 +3050,6 @@ document.addEventListener('toggle',event=>{
   const element=event.target;
   // The lines of the activity stay open or folded across redraws.
   if (element.matches?.('details[data-tl-picker]')) { timelineUi.pickerOpen = element.open; return; }
-  if (element.matches?.('details[data-tl-branch]')) { if (!timelineUi.search.trim()) { if (element.open) timelineUi.collapsed.delete(element.dataset.tlBranch); else timelineUi.collapsed.add(element.dataset.tlBranch); } return; }
   if (element.matches?.('details[data-feed]')) { jiraUi.feedOpen ??= new Set(); if (element.open) jiraUi.feedOpen.add(element.dataset.feed); else jiraUi.feedOpen.delete(element.dataset.feed); return; }
   if (!element.matches?.('details[data-node], details[data-project]')) return;
   const id=element.dataset.project ? `project:${element.dataset.project}` : Number(element.dataset.node);
