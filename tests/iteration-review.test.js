@@ -123,21 +123,25 @@ test('review UI has one global input, every project in details, visible original
   const helpers=await import('../dist/sprint-name.js'),app=await readFile(new URL('../dist/app.js',import.meta.url),'utf8');
   const first=iteration('a','Wrong'),second={...iteration('b','Other'),path:'Other\\Other'};
   const state={mode:'azure',iterationTemplate:'Semana {semana}-{semana+1}',workspace:{sources:[
-    {id:'a',config:{project:'Project'},iterations:[first],projectIterations:[first]},
-    {id:'b',config:{project:'Other'},iterations:[second],projectIterations:[second]},
+    {id:'a',config:{organization:'org',project:'Project',team:'Core Team'},iterations:[first],projectIterations:[first]},
+    {id:'b',config:{organization:'org',project:'Other',team:'Other Team'},iterations:[],projectIterations:[second]},
   ]}};
   let section=app.slice(app.indexOf('const namingSources='),app.indexOf('function namingInput('));
   section=section.replace(/document.addEventListener\([^\n]+\n/,'');
   const {inferIterationDates}=await import('../dist/iteration-dates.js');
+  const {taskboardUrl}=await import('../dist/my-iteration.js');
   const render=()=>runInNewContext(section+'; ({html:namingSection(),name:proposedName(state.workspace.sources[0].iterations[0])})',{
-    ...helpers,inferIterationDates,state,localDay:()=> '2026-11-08',escape:s=>String(s??''),
-    date:value=>value ? new Date(value).toLocaleDateString('es',{day:'numeric',month:'short',timeZone:'UTC'}) : 'Sin fecha',
+    ...helpers,inferIterationDates,taskboardUrl,state,localDay:()=> '2026-11-08',escape:s=>String(s??''),
   });
   const result=render();
   assert.equal((result.html.match(/data-naming="global"/g)??[]).length,1);
   assert.equal((result.html.match(/<details /g)??[]).length,2);
-  assert.match(result.html,/<span class="naming-dates">26 oct — 6 nov<\/span>/);
-  assert.match(result.html,/<s class="naming-from">Wrong<\/s>/);
+  assert.match(result.html,/<span class="naming-dates">26 oct 2026 — 6 nov 2026<\/span>/);
+  assert.ok(result.html.includes('href="https://dev.azure.com/org/Project/_sprints/taskboard/Core%20Team/Project/Wrong"'));
+  assert.ok(result.html.includes('href="https://dev.azure.com/org/Other/_apis/wit/classificationnodes/Iterations/Other?api-version=7.1"'));
+  state.mode='demo';
+  assert.doesNotMatch(render().html,/class="naming-link"/);
+  state.mode='azure';
   assert.match(result.html,/<strong>Semana 44-45<\/strong>/);
   assert.equal(result.name,'Semana 44-45');
   const button=html=>html.match(/<button[^>]*data-action="naming-apply"[^>]*>/)[0];
@@ -155,10 +159,12 @@ test('review UI has one global input, every project in details, visible original
   source.iterations=source.projectIterations=[
     {...first,name:'Sprint 24 · 2026',path:'Project\\Sprint 24 · 2026',attributes:{startDate:'2025-12-29T00:00:00Z',finishDate:'2026-01-09T00:00:00Z'}},
     {...first,id:'latest',name:'Sprint 25 · 2026',path:'Project\\Sprint 25 · 2026'},
+    {id:'undated',name:'Sin calendario',path:'Project\\Sin calendario',attributes:{}},
   ];
   const inferred=render();
   assert.match(inferred.html,/value="Sprint \{n\} · \{año\}"/);
   assert.match(inferred.html,/<strong>Sprint 24 · 2025<\/strong>/);
+  assert.match(inferred.html,/<ol class="naming-rows">.*Sprint 25 · 2026.*Sprint 24 · 2025.*Sin calendario.*<\/ol>/);
   assert.equal(inferred.name,'Sprint 24 · 2025');
 });
 

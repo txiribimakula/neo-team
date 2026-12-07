@@ -16,7 +16,7 @@ export function workDaysLeft(finishDate, today = new Date().toISOString().slice(
 }
 
 const itemUrl = (board, id) => `https://dev.azure.com/${encodeURIComponent(board.organization)}/${encodeURIComponent(board.project)}/_workitems/edit/${id}`;
-const taskboardUrl = board => `https://dev.azure.com/${encodeURIComponent(board.organization)}/${encodeURIComponent(board.project)}/_sprints/taskboard/${encodeURIComponent(board.team)}/${board.iteration.path.split('\\').map(encodeURIComponent).join('/')}`;
+export const taskboardUrl = ({ organization, project, team }, path) => `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_sprints/taskboard/${encodeURIComponent(team)}/${path.split('\\').map(encodeURIComponent).join('/')}`;
 const title = (snapshot, board, item) => snapshot.demo ? `<span>${escape(item.title)}</span>` : `<a href="${itemUrl(board, item.id)}" target="_blank" rel="noopener noreferrer">${escape(item.title)}</a>`;
 
 function card(snapshot, board, item) {
@@ -35,7 +35,7 @@ function boardView(snapshot, board, several, actions = '') {
   if (!board.iteration) return `<section class="mi-board"><header class="mi-board-head"><div>${heading}</div><div class="actions">${actions}</div></header><div class="empty-result">${escape(board.team)} no tiene una iteración en curso.</div></section>`;
   const cards = board.lanes.flatMap(l => l.cards), left = workDaysLeft(board.iteration.finishDate);
   const facts = [board.iteration.startDate && board.iteration.finishDate ? `${day(board.iteration.startDate)} – ${day(board.iteration.finishDate)}` : '', left === null ? '' : `${left} ${left === 1 ? 'día laborable' : 'días laborables'}`, board.me, cards.length ? `${hours(sum(cards))} restantes` : ''].filter(Boolean);
-  const link = snapshot.demo ? '' : `<a class="button small" href="${escape(taskboardUrl(board))}" target="_blank" rel="noopener noreferrer" title="Abrir el taskboard en Azure DevOps">Azure DevOps ↗</a>`;
+  const link = snapshot.demo ? '' : `<a class="button small" href="${escape(taskboardUrl(board, board.iteration.path))}" target="_blank" rel="noopener noreferrer" title="Abrir el taskboard en Azure DevOps">Azure DevOps ↗</a>`;
   const top = `<header class="mi-board-head"><div>${heading}<h${several ? 3 : 1}>${escape(board.iteration.name)}</h${several ? 3 : 1}><p>${facts.map(escape).join(' · ')}</p></div><div class="actions">${link}${actions}</div></header>`;
   if (!board.lanes.length) return `<section class="mi-board">${top}<div class="empty-result">No tienes elementos asignados en esta iteración.</div></section>`;
   const columns = board.columns.map(column => { const inColumn = cards.filter(c => c.column === column.name); return `<div class="mi-column">${escape(column.name)} <span>${inColumn.length}</span></div>`; }).join('');

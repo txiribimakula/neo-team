@@ -3,7 +3,7 @@ import { inferIterationDates } from './iteration-dates.js';
 import { configurationView } from './settings.js';
 import { permissionsView, filterPermissions, filterGroups, resetPermissionFilters } from './permissions.js';
 import { maintenanceView, maintenanceHead, maintenanceScope, boardKeys, refreshTargets, filterMaintenance, resetMaintenanceFilters, maintenanceIncludeClosed, setMaintenanceIncludeClosed, maintenanceViewName, setMaintenanceView, setMaintenanceOrigin, addMaintenanceCondition, removeMaintenanceCondition, toggleMaintenanceState, maintenanceSelection, isMaintenanceSelected, selectMaintenance, clearMaintenanceSelection } from './maintenance.js';
-import { myIterationView } from './my-iteration.js';
+import { myIterationView, taskboardUrl } from './my-iteration.js';
 import { testPlansView, filterTestPlans, toggleTestPlanOutcome, setTestPlansView, resetTestPlanFilters, rememberedTestPlan, chooseTestPlan, focusTestPlans, useTestPlansScope, testPlansScopeOf } from './test-plans.js';
 import { reviewsView, publishConfirmation, localFolder, loginSteps } from './reviews.js';
 import { aiChoice } from './ai-choice.js';
@@ -836,8 +836,8 @@ const namingPlans=()=>{const numbering=namingNumbering();return namingSources().
   const proposals=inferIterationDates(iterations,namingTemplate(),references);
   const plan=renamePlan(iterations,namingTemplate(),localDay(),numbering.forIterations(iterations));
   plan.rows=plan.rows.map(row=>({...row,dateProposal:proposals.get(row.id)})).sort((a,b)=>{
-    const first=a.startDate || a.dateProposal?.startDate || '9999',second=b.startDate || b.dateProposal?.startDate || '9999';
-    return first.localeCompare(second) || a.from.localeCompare(b.from,'es',{numeric:true});
+    const first=a.startDate || a.dateProposal?.startDate || '',second=b.startDate || b.dateProposal?.startDate || '';
+    return second.localeCompare(first) || a.from.localeCompare(b.from,'es',{numeric:true});
   });
   return {source,plan};
 });};
@@ -845,10 +845,25 @@ const proposedName=i=>!i.attributes?.startDate ? i.name : sprintName(namingTempl
 const namingKind={past:'Anterior',current:'En curso',next:'Siguiente',other:'Sin fechas'};
 // One line per iteration: its name now and after, and its dates. Proposed dates for
 // undated ones are dashed; the reasoning behind each row is on hover.
-function namingRows(plan) {
-  const range=(start,finish)=>start || finish ? `${date(start)} — ${date(finish)}` : '';
+function namingRows(plan, source) {
+  const { config }=source, teamIterations=new Map(source.iterations.map(i=>[i.id,i.path]));
+  const calendar=new Intl.DateTimeFormat('es',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
+  const fullDate=value=>{
+    const parsed=value ? new Date(value) : null;
+    return parsed && Number.isFinite(+parsed) ? calendar.format(parsed) : 'Sin fecha';
+  };
+  const range=(start,finish)=>start || finish ? `${fullDate(start)} — ${fullDate(finish)}` : '';
   return plan.rows.map(row=>{
-    const names=row.changed ? `<s class="naming-from">${escape(row.from)}</s><span aria-hidden="true">→</span><strong>${escape(row.to) || '—'}</strong>` : `<strong>${escape(row.from)}</strong>`;
+    let currentName=`<s class="naming-from">${escape(row.from)}</s>`;
+    if (row.changed && state.mode==='azure' && config.organization) {
+      const path=teamIterations.get(row.id);
+      // Project iterations outside the team's sprint board still have their own Azure record.
+      const link=path && config.team ? taskboardUrl(config,path) :
+        `https://dev.azure.com/${encodeURIComponent(config.organization)}/${encodeURIComponent(config.project)}/_apis/wit/classificationnodes/Iterations/${row.from.split('\\').map(encodeURIComponent).join('/')}?api-version=7.1`;
+      const title=path && config.team ? 'Abrir el sprint en Azure DevOps' : 'Ver las fechas de la iteración en Azure DevOps';
+      currentName=`<a class="naming-link" href="${escape(link)}" target="_blank" rel="noopener noreferrer" title="${title}">${escape(row.from)}</a>`;
+    }
+    const names=row.changed ? `${currentName}<span aria-hidden="true">→</span><strong>${escape(row.to) || '—'}</strong>` : `<strong>${escape(row.from)}</strong>`;
     const dates=range(row.startDate,row.finishDate) || (row.dateProposal?.startDate ? `<span class="date-proposal" title="Fechas propuestas">${range(row.dateProposal.startDate,row.dateProposal.finishDate)}</span>` : '<span class="date-missing">Sin fechas</span>');
     return `<li class="naming-row kind-${row.kind==='next' ? 'future' : row.kind} ${row.changed ? 'changed' : ''} ${row.problem ? 'invalid' : ''}" title="${escape(row.dateProposal?.explanation ?? row.explanation ?? '')}"><span class="iteration-when">${namingKind[row.kind]}</span><span class="naming-names">${names}</span><span class="naming-dates">${dates}</span>${row.problem ? `<small role="alert">${escape(row.problem)}</small>` : ''}</li>`;
   }).join('');
@@ -862,7 +877,7 @@ function namingSection() {
   const plans=namingPlans(), changes=plans.reduce((sum,{plan})=>sum+plan.renames.length,0), problem=plans.find(({plan})=>plan.problem);
   const unsaved=namingDrafts.global!==undefined && namingDrafts.global!==savedTemplate();
   const reasons=renameBlockReasons(plans,{...state.workspace,mode:state.mode});
-  const projects=plans.map(({source,plan})=>`<details class="naming-project" data-naming-project="${escape(namingId(source))}" ${namingExpanded.has(namingId(source)) ? 'open' : ''}><summary><span>${escape(source.config.project)}</span><span class="naming-status ${plan.renames.length ? 'pending' : 'ok'}">${plan.renames.length ? `${plan.renames.length} por renombrar` : '<span aria-label="Al día">✓</span>'}</span></summary>${!source.projectIterations && state.mode!=='demo' ? '<p role="status">Histórico pendiente de descargar. Actualiza las iteraciones para leer el árbol completo del proyecto.</p>' : ''}<ol class="naming-rows">${namingRows(plan)}</ol></details>`).join('');
+  const projects=plans.map(({source,plan})=>`<details class="naming-project" data-naming-project="${escape(namingId(source))}" ${namingExpanded.has(namingId(source)) ? 'open' : ''}><summary><span>${escape(source.config.project)}</span><span class="naming-status ${plan.renames.length ? 'pending' : 'ok'}">${plan.renames.length ? `${plan.renames.length} por renombrar` : '<span aria-label="Al día">✓</span>'}</span></summary>${!source.projectIterations && state.mode!=='demo' ? '<p role="status">Histórico pendiente de descargar. Actualiza las iteraciones para leer el árbol completo del proyecto.</p>' : ''}<ol class="naming-rows">${namingRows(plan,source)}</ol></details>`).join('');
   const shared=renameCheck ? Object.entries(renameCheck.shared).flatMap(([id,iterations])=>Object.entries(iterations).map(([iteration,teams])=>{
     const source=namingSources().find(s=>(s.id ?? '')===id || !s.id), name=(source?.projectIterations ?? source?.iterations)?.find(i=>i.id===iteration)?.name ?? iteration;
     return `<li>«${escape(name)}» · ${teams.map(escape).join(', ')}</li>`;
