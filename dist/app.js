@@ -821,7 +821,12 @@ const namingExpanded=new Set();
 document.addEventListener('toggle',event=>{const id=event.target.dataset?.namingProject;if(id) event.target.open ? namingExpanded.add(id) : namingExpanded.delete(id);},true);
 // With one project the server knows its key; with several, each goes by its own.
 const savedTemplate=()=>state.iterationTemplate ?? Object.values(state.iterationTemplates ?? {})[0] ?? null;
-const namingTemplate=()=>{const iterations=namingSources()[0].projectIterations ?? namingSources()[0].iterations;return namingDrafts.global ?? savedTemplate() ?? guessTemplate(latestIteration(iterations)?.name,sequence(iterations).position);};
+const namingTemplate=()=>{
+  const saved=namingDrafts.global ?? savedTemplate();
+  if (saved!==null) return saved;
+  const [source]=namingSources(), iterations=source.projectIterations ?? source.iterations, last=latestIteration(iterations);
+  return guessTemplate(last?.name,sequence(iterations).position,last?.attributes?.startDate);
+};
 const namingTemplates=()=>({template:namingTemplate()});
 const namingNumbering=()=>globalNumbers(namingSources());
 const namingPlans=()=>{const numbering=namingNumbering();return namingSources().map(source=>{

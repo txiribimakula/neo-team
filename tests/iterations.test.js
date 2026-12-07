@@ -87,6 +87,18 @@ test('renaming keeps each number, moves into folders and orders swaps', () => {
   assert.match(renamePlan([iteration('a', 'Sprint 1', '2026-10-12', '2026-10-23', 'P\\Sprint 2'), iteration('b', 'Sprint 2', '2026-10-26', '2026-11-06', 'P\\Sprint 1')], 'Sprint {n}', '2026-10-25').problem, /dos pasos/);
 });
 
+test('renaming uses each iteration’s start year in both folder and name', () => {
+  const workspace = project('Project', [
+    iteration('a', 'Sprint 24', '2025-12-29', '2026-01-09'),
+    iteration('b', 'Sprint 25', '2026-12-28', '2027-01-08'),
+    iteration('c', 'Sprint 26', '2027-01-11', '2027-01-22'),
+  ]);
+  const { sources } = iterationRenames(workspace, { template: '{año}\\Sprint {n} · {año}' }, '2026-12-07');
+  assert.deepEqual(sources[0].renames.map(row => row.to), [
+    '2025\\Sprint 24 · 2025', '2026\\Sprint 25 · 2026', '2027\\Sprint 26 · 2027',
+  ]);
+});
+
 test('existing iterations are renamed one by one in Azure and the local copy follows them', async () => {
   const items = [{ id: 1, iterationPath: 'Project\\Release\\Sprint 25' }, { id: 2, iterationPath: 'Project' }];
   const workspace = project('Project', [iteration('a', 'Sprint 24', '2026-10-12', '2026-10-23'), iteration('b', 'Sprint 25', '2026-10-26', '2026-11-06')], items);

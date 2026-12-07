@@ -35,12 +35,17 @@ export function sprintName(template, { startDate, previousName = '', number }) {
   }).split('\\').map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\\');
 }
 
-// The template of the last iteration: its counting number becomes {n}.
-export function guessTemplate(previousName, position = 0) {
+// Infer the counter and any year that matches the last iteration's start date.
+export function guessTemplate(previousName, position = 0, startDate) {
   const name = String(previousName ?? '').trim();
   if (!name) return 'Sprint {n}';
   const numbers = [...name.matchAll(/\d+/g)], counter = numbers[numbers.length - 1 - position] ?? numbers.at(-1);
-  return counter ? name.slice(0, counter.index) + '{n}' + name.slice(counter.index + counter[0].length) : `${name} {n}`;
+  if (!counter) return `${name} {n}`;
+  const start = day(startDate), year = valid(start) ? start.slice(0, 4) : null;
+  return name.replace(/\d+/g, (digits, index) => {
+    if (digits === year) return '{año}';
+    return index === counter.index ? '{n}' : digits;
+  });
 }
 
 // The name of an iteration, or its path from the project with folders.

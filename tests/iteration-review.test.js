@@ -149,6 +149,17 @@ test('review UI has one global input, every project in details, visible original
   state.workspace.sources[1].projectIterations=[second];
   state.iterationTemplate='Invalid? {n}';
   assert.match(render().html,/id="naming-disabled-reason"[^>]*>Project: El nombre no puede contener/);
+
+  state.iterationTemplate=null;
+  const source=state.workspace.sources[0];
+  source.iterations=source.projectIterations=[
+    {...first,name:'Sprint 24 · 2026',path:'Project\\Sprint 24 · 2026',attributes:{startDate:'2025-12-29T00:00:00Z',finishDate:'2026-01-09T00:00:00Z'}},
+    {...first,id:'latest',name:'Sprint 25 · 2026',path:'Project\\Sprint 25 · 2026'},
+  ];
+  const inferred=render();
+  assert.match(inferred.html,/value="Sprint \{n\} · \{año\}"/);
+  assert.match(inferred.html,/<strong>Sprint 24 · 2025<\/strong>/);
+  assert.equal(inferred.name,'Sprint 24 · 2025');
 });
 
 test('legacy global migration is persisted once and stays stable when projects are reordered',async()=>{
