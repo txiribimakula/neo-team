@@ -841,7 +841,7 @@ const namingPlans=()=>{const numbering=namingNumbering();return namingSources().
   });
   return {source,plan};
 });};
-const proposedName=i=>!i.attributes?.startDate ? i.name : sprintName(namingTemplate(),{startDate:String(i.attributes?.startDate ?? '').slice(0,10),number:namingNumbering().numbers.get(iterationRange(i))});
+const proposedName=i=>!i.attributes?.startDate ? i.name : sprintName(namingTemplate(),{startDate:String(i.attributes?.startDate ?? '').slice(0,10),finishDate:String(i.attributes?.finishDate ?? '').slice(0,10),number:namingNumbering().numbers.get(iterationRange(i))});
 const namingKind={past:'Anterior',current:'En curso',next:'Siguiente',other:'Sin fechas'};
 // One line per iteration: its name now and after, and its dates. Proposed dates for
 // undated ones are dashed; the reasoning behind each row is on hover.
@@ -867,7 +867,7 @@ function namingRows(plan, source) {
 // What the pattern gives the next iteration, so the input shows its effect as it is typed.
 function namingExample() {
   const iterations=state.workspace.iterations ?? namingSources()[0].iterations, numbers=namingNumbering().numbers, next=nextDates(iterations);
-  return next?.startDate ? sprintName(namingTemplate(),{startDate:next.startDate,number:numbers.get(`${next.startDate}/${next.finishDate}`) ?? Math.max(0,...numbers.values())+1}) : '';
+  return next?.startDate ? sprintName(namingTemplate(),{startDate:next.startDate,finishDate:next.finishDate,number:numbers.get(`${next.startDate}/${next.finishDate}`) ?? Math.max(0,...numbers.values())+1}) : '';
 }
 function namingSection() {
   const plans=namingPlans(), changes=plans.reduce((sum,{plan})=>sum+plan.renames.length,0), problem=plans.find(({plan})=>plan.problem);
@@ -911,7 +911,7 @@ async function confirmNaming() {
 let newIteration=null;
 function newIterationNames() {
   const numbers=namingNumbering().numbers;
-  return [{path:sprintName(namingTemplate(),{startDate:newIteration.startDate,number:numbers.get(`${newIteration.startDate}/${newIteration.finishDate}`) ?? Math.max(0,...numbers.values())+1})}];
+  return [{path:sprintName(namingTemplate(),{startDate:newIteration.startDate,finishDate:newIteration.finishDate,number:numbers.get(`${newIteration.startDate}/${newIteration.finishDate}`) ?? Math.max(0,...numbers.values())+1})}];
 }
 const newIterationPreview=()=>newIterationNames().map(({path})=>`<span>${escape(path) || '—'}</span>`).join('');
 function openNewIteration() {

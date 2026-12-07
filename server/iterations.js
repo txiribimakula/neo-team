@@ -32,7 +32,7 @@ export function iterationPlan(workspace, input) {
   const numbering = globalNumbers(sourcesOf(workspace));
   const sources = sourcesOf(workspace).map(source => {
     const template = templates[source.id], last = latestIteration(source.iterations);
-    const name = sprintName(template, { startDate, number: numbering.numbers.get(`${startDate}/${finishDate}`) ?? Math.max(0, ...numbering.numbers.values()) + 1 });
+    const name = sprintName(template, { startDate, finishDate, number: numbering.numbers.get(`${startDate}/${finishDate}`) ?? Math.max(0, ...numbering.numbers.values()) + 1 });
     const invalid = nameProblem(name);
     if (invalid) throw new Error(invalid);
     // "" is the root of the project; without iterations, the team's backlog iteration.

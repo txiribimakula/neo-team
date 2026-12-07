@@ -17,6 +17,9 @@ test('ISO weeks cross years and reject a nonexistent week or contradictory span'
   assert.equal(result.startDate,'2026-12-28');assert.equal(result.finishDate,'2027-01-08');
   assert.equal(proposal('Semana 53-01 2025').status,'ambiguous');
   assert.equal(proposal('Semana 46-49 2026').status,'ambiguous');
+  const firstWeek=proposal('Semana 01-02 2026','Semana {semana}-{semanaFin} {año}');
+  assert.equal(firstWeek.startDate,'2025-12-29');
+  assert.equal(firstWeek.finishDate,'2026-01-09');
 });
 
 test('week-only names use bounded dated references and flag missing or ambiguous years',()=>{

@@ -1,5 +1,5 @@
 // Date proposals are read-only. No existing attribute is changed here.
-import { addDays, sprintName, relativePath, datesProblem } from './sprint-name.js';
+import { addDays, sprintName, relativePath, datesProblem, NAME_TOKEN, usesWeekYear } from './sprint-name.js';
 const DAY = 86400000;
 const day = value => String(value ?? '').slice(0, 10);
 const valid = value => !datesProblem(value, value);
@@ -7,11 +7,10 @@ const instant = value => Date.parse(`${value}T00:00:00Z`);
 const distance = (a, b) => Math.round((instant(b) - instant(a)) / DAY);
 const normalize = value => String(value ?? '').split('\\').map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\\');
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const TOKEN = /\{\s*(n|semana|a[ñn]i?o|mes|d[ií]a)\s*(?:([+-])\s*(\d{1,3}))?\s*\}/gi;
 function nameReader(template) {
   template = normalize(template);
   const tokens = []; let pattern = '', end = 0;
-  for (const match of template.matchAll(TOKEN)) {
+  for (const match of template.matchAll(NAME_TOKEN)) {
     pattern += escapeRegex(template.slice(end, match.index)) + '(\\d+)';
     tokens.push({ kind: match[1].toLowerCase(), offset: (match[2] === '-' ? -1 : 1) * Number(match[3] ?? 0) });
     end = match.index + match[0].length;
@@ -25,17 +24,17 @@ function nameReader(template) {
     if (values.some(t=>!Number.isSafeInteger(t.value))) return null;
     const counters = values.filter(t => t.kind === 'n').map(t => t.value - t.offset);
     if (new Set(counters).size > 1) return null;
-    return { name, values, counter: counters[0], matches: startDate => sprintName(template, { startDate, number: counters[0] }).toLowerCase() === name.toLowerCase() };
+    return { values, counter: counters[0], matches: (startDate, finishDate) => sprintName(template, { startDate, finishDate, number: counters[0] }).toLowerCase() === name.toLowerCase() };
   };
 }
 const fullDates = i => valid(day(i.attributes?.startDate)) && valid(day(i.attributes?.finishDate)) && !datesProblem(day(i.attributes.startDate), day(i.attributes.finishDate));
 
 export function inferIterationDates(iterations, template, references = iterations) {
-  const read = nameReader(template);
+  const read = nameReader(template), weekYear = usesWeekYear(template);
   const anchors = references.filter(fullDates).filter(i=>!i.hasChildren && !references.some(child=>child!==i && child.path?.startsWith(`${i.path}\\`)));
   const durations = [...new Set(anchors.map(i => distance(day(i.attributes.startDate), day(i.attributes.finishDate))))];
   const weekdays = [...new Set(anchors.map(i => new Date(instant(day(i.attributes.startDate))).getUTCDay()))];
-  const counterAnchors = anchors.map(i => ({ i, parsed: read(i) })).filter(a => a.parsed?.counter !== undefined && a.parsed.matches(day(a.i.attributes.startDate)));
+  const counterAnchors = anchors.map(i => ({ i, parsed: read(i) })).filter(a => a.parsed?.counter !== undefined && a.parsed.matches(day(a.i.attributes.startDate), day(a.i.attributes.finishDate)));
   const first = counterAnchors[0], cadences = new Set();
   for (const anchor of counterAnchors.slice(1)) {
     const count = anchor.parsed.counter - first.parsed.counter;
@@ -67,7 +66,9 @@ export function inferIterationDates(iterations, template, references = iteration
       if (years.length) {
         if (years[0] < 1 || years[0] > 9998) { fail('El año del nombre no es válido.'); continue; }
         begin = `${String(years[0]).padStart(4, '0')}-01-01`; end = `${String(years[0]).padStart(4, '0')}-12-31`;
-      } else if (anchors.length > 1 && parsed.values.some(t => t.kind === 'semana' || t.kind === 'mes' || t.kind.startsWith('d'))) {
+        if (weekYear && years[0] > 1) begin = addDays(begin, -3);
+        if (weekYear) end = addDays(end, 3);
+      } else if (anchors.length > 1 && parsed.values.some(t => t.kind.startsWith('semana') || t.kind === 'mes' || t.kind.startsWith('d'))) {
         const dates = anchors.map(a => day(a.attributes.startDate)).sort();
         begin = dates[0]; end = dates.at(-1);
         basis = 'Año deducido entre referencias fechadas; fuera de ese intervalo el nombre sería ambiguo.';
@@ -75,11 +76,14 @@ export function inferIterationDates(iterations, template, references = iteration
       const exactDay = parsed.values.some(t => t.kind.startsWith('d'));
       if (!exactDay && weekdays.length !== 1) { fail('Las referencias empiezan en distintos días de la semana; no hay un inicio único para este nombre.'); continue; }
       for (let date = begin; date <= end; date = addDays(date, 1)) {
-        if ((exactDay || new Date(instant(date)).getUTCDay() === weekdays[0]) && parsed.matches(date)) starts.push(date);
+        if ((exactDay || new Date(instant(date)).getUTCDay() === weekdays[0]) && parsed.matches(date, addDays(date, durations[0]))) starts.push(date);
       }
       basis ||= 'Año y calendario del nombre, con el día de inicio y la duración de las referencias fechadas.';
     }
-    starts = starts.filter(start => parsed.matches(start) && (!existingStart || start === existingStart) && (!existingFinish || addDays(start, durations[0]) === existingFinish));
+    starts = starts.filter(start => {
+      const finish = addDays(start, durations[0]);
+      return (!existingStart || start === existingStart) && (!existingFinish || finish === existingFinish) && parsed.matches(start, finish);
+    });
     if (starts.length !== 1) { fail(starts.length ? 'Hay varios tramos posibles para este nombre. Añade el año o una referencia que permita distinguirlos.' : 'El nombre, las fechas existentes y las referencias no permiten obtener un tramo compatible.'); continue; }
     const startDate = starts[0], finishDate = addDays(startDate, durations[0]);
     const clash = anchors.find(a => a.path?.split('\\')[0] === i.path?.split('\\')[0] && day(a.attributes.startDate) <= finishDate && startDate <= day(a.attributes.finishDate));

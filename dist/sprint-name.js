@@ -1,15 +1,20 @@
 // New iterations: their name comes from a template and their dates follow the
 // cadence of the last ones. {n} continues the number of the previous iteration;
-// {semana}, {mes}, {año} and {día} come from the start date. Each token takes an
+// Date tokens use the start, except {semanaFin}, which uses the finish.
+// In week-based names, {año} is the ISO week-year. Each token takes an
 // offset, such as {semana+1} (the week after the start) or {n-1}. A "\" separates
 // folders: with one, the path starts at the project ("{año}\Sprint {n}"); without
 // any, the iteration stays in the folder of the last one.
-export const SPRINT_TOKENS = ['{n}', '{semana}', '{semana+1}', '{año}', '{mes}', '{día}', '\\'];
-const TOKEN = /\{\s*(n|semana|a[ñn]i?o|mes|d[ií]a)\s*(?:([+-])\s*(\d{1,3}))?\s*\}/gi;
+export const SPRINT_TOKENS = ['{n}', '{semana}', '{semanaFin}', '{semana+1}', '{año}', '{mes}', '{día}', '\\'];
+export const NAME_TOKEN = /\{\s*(n|semana(?:fin)?|a[ñn]i?o|mes|d[ií]a)\s*(?:([+-])\s*(\d{1,3}))?\s*\}/gi;
+export const usesWeekYear = template => /\{\s*semana(?:fin)?\s*(?:[+-]\s*\d{1,3})?\s*\}/i.test(template) &&
+  !/\{\s*(?:mes|d[ií]a)\s*(?:[+-]\s*\d{1,3})?\s*\}/i.test(template);
 // Older patterns can contain a literal year or use a counter as a calendar week.
 export function calendarTemplate(template) {
   return template
-    .replace(/(\bsemana\s+)(?:\{\s*n\s*(?:([+-])\s*(\d{1,3}))?\s*\}|\d{1,3}\b)/gi,
+    .replace(/(\bsem(?:ana)?s?\.?\s+)(?:\d{1,3}\b|\{\s*n\s*\}|\{\s*semana\s*\})(\s*[-–]\s*)(?:\d{1,3}\b|\{\s*n\s*\})/gi,
+      '$1{semana}$2{semanaFin}')
+    .replace(/(\bsem(?:ana)?s?\.?\s+)(?:\{\s*n\s*(?:([+-])\s*(\d{1,3}))?\s*\}|\d{1,3}\b)/gi,
       (_, label, sign, offset) => `${label}{semana${sign ? sign + offset : ''}}`)
     .replace(/\{[^{}]*\}|\b(?:19|20)\d{2}\b/g, part => part.startsWith('{') ? part : '{año}');
 }
@@ -22,23 +27,31 @@ const at = value => new Date(`${value}T00:00:00Z`);
 export const addDays = (value, days) => new Date(+at(value) + days * DAY).toISOString().slice(0, 10);
 const pad = value => String(value).padStart(2, '0');
 
+function isoThursday(value) {
+  const date = at(value);
+  return new Date(+date + (3 - (date.getUTCDay() + 6) % 7) * DAY);
+}
+
 export function isoWeek(value) {
-  const date = at(value), thursday = new Date(+date + (3 - (date.getUTCDay() + 6) % 7) * DAY);
-  return Math.floor((thursday - Date.UTC(thursday.getUTCFullYear(), 0, 1)) / (7 * DAY)) + 1;
+  const thursday = isoThursday(value), first = new Date(thursday);
+  first.setUTCMonth(0, 1);
+  return Math.floor((thursday - first) / (7 * DAY)) + 1;
 }
 
 const lastNumber = name => Number(String(name ?? '').match(/(\d+)(?!.*\d)/)?.[1] ?? 0);
 
 // {n} is the given number, or the one after the last number of the previous name.
-export function sprintName(template, { startDate, previousName = '', number }) {
-  return String(template ?? '').replace(TOKEN, (_, token, sign, amount) => {
+export function sprintName(template, { startDate, finishDate, previousName = '', number }) {
+  const pattern = String(template ?? ''), weekYear = usesWeekYear(pattern);
+  return pattern.replace(NAME_TOKEN, (_, token, sign, amount) => {
     const offset = (sign === '-' ? -1 : 1) * Number(amount ?? 0), kind = token.toLowerCase();
     if (kind === 'n') return String((number ?? lastNumber(previousName) + 1) + offset);
     if (!valid(startDate)) return '';
     if (kind === 'semana') return pad(isoWeek(addDays(startDate, offset * 7)));
+    if (kind === 'semanafin') return valid(finishDate) ? pad(isoWeek(addDays(finishDate, offset * 7))) : '';
     if (kind === 'mes') { const date = at(startDate); date.setUTCDate(1); date.setUTCMonth(date.getUTCMonth() + offset); return pad(date.getUTCMonth() + 1); }
     if (kind.startsWith('d')) return pad(at(addDays(startDate, offset)).getUTCDate());
-    return String(at(startDate).getUTCFullYear() + offset);
+    return String((weekYear ? isoThursday(startDate) : at(startDate)).getUTCFullYear() + offset);
   }).split('\\').map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\\');
 }
 
@@ -48,9 +61,11 @@ export function guessTemplate(previousName, position = 0, startDate) {
   if (!name) return 'Sprint {n}';
   const numbers = [...name.matchAll(/\d+/g)], counter = numbers[numbers.length - 1 - position] ?? numbers.at(-1);
   if (!counter) return `${name} {n}`;
-  const start = day(startDate), year = valid(start) ? start.slice(0, 4) : null;
+  const start = day(startDate);
+  const year = valid(start) ? start.slice(0, 4) : null;
+  const weekYear = year && usesWeekYear(calendarTemplate(name)) ? String(isoThursday(start).getUTCFullYear()) : year;
   return name.replace(/\d+/g, (digits, index) => {
-    if (digits === year) return '{año}';
+    if (digits === year || digits === weekYear) return '{año}';
     return index === counter.index ? '{n}' : digits;
   });
 }
@@ -85,7 +100,7 @@ export function sequence(iterations) {
       const start = day(list[index].attributes?.startDate);
       if (!valid(start)) return;
       const date = at(start);
-      if (n[p] === date.getUTCFullYear()) score -= 3;
+      if (n[p] === date.getUTCFullYear() || n[p] === isoThursday(start).getUTCFullYear()) score -= 3;
       if (n[p] === isoWeek(start)) score -= 2;
       if (n[p] === date.getUTCMonth() + 1 || n[p] === date.getUTCDate()) score -= 1;
     });
@@ -128,7 +143,7 @@ export function renamePlan(iterations, template, today = new Date().toISOString(
   const list = dated(iterations), lower = value => value.toLowerCase();
   const current = list.find(i => day(i.attributes.finishDate) >= today);
   const rows = list.map(i => {
-    const from = relativePath(i.path), name = sprintName(template, { startDate: day(i.attributes.startDate), number: numbers.get(i.id) });
+    const from = relativePath(i.path), name = sprintName(template, { startDate: day(i.attributes.startDate), finishDate: day(i.attributes.finishDate), number: numbers.get(i.id) });
     const to = placeName(template, name, folderOf(from));
     const dateIssue = datesProblem(day(i.attributes.startDate), day(i.attributes.finishDate));
     const kind = i === current ? 'current' : day(i.attributes.finishDate) < today ? 'past' : 'next';

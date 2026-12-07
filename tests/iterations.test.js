@@ -114,6 +114,18 @@ test('a calendar week restarts in January even when the sprint counter keeps gro
   assert.equal(next.sources[0].name, 'Semana 03');
 });
 
+test('a saved week range uses the actual start and finish and the ISO year of its first week', () => {
+  const workspace = project('Project', [
+    iteration('a', 'Sprint 300', '2025-12-29', '2026-01-16'),
+    iteration('b', 'Sprint 301', '2027-01-01', '2027-01-08'),
+  ]);
+  const { sources } = iterationRenames(workspace, { template: 'Semana 44-45 {año}' });
+  assert.deepEqual(sources[0].renames.map(row => row.to), [
+    'Release\\Semana 01-03 2026', 'Release\\Semana 53-01 2026',
+  ]);
+  assert.equal(sprintName('{año}-{mes}-{día} · S{semana}', { startDate: '2025-12-29' }), '2025-12-29 · S01');
+});
+
 test('existing iterations are renamed one by one in Azure and the local copy follows them', async () => {
   const items = [{ id: 1, iterationPath: 'Project\\Release\\Sprint 25' }, { id: 2, iterationPath: 'Project' }];
   const workspace = project('Project', [iteration('a', 'Sprint 24', '2026-10-12', '2026-10-23'), iteration('b', 'Sprint 25', '2026-10-26', '2026-11-06')], items);
