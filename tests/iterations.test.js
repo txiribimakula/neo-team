@@ -101,6 +101,19 @@ test('renaming uses each iteration’s start year in both folder and name', () =
   assert.deepEqual(legacy.sources[0].renames, sources[0].renames);
 });
 
+test('a calendar week restarts in January even when the sprint counter keeps growing', () => {
+  const workspace = project('Project', [
+    iteration('a', 'Sprint 300', '2026-12-28', '2027-01-03'),
+    iteration('b', 'Sprint 301', '2027-01-04', '2027-01-10'),
+  ]);
+  const { sources } = iterationRenames(workspace, { template: 'Sprint {n} · Semana {n} {año}' });
+  assert.deepEqual(sources[0].renames.map(row => row.to), [
+    'Release\\Sprint 300 · Semana 53 2026', 'Release\\Sprint 301 · Semana 01 2027',
+  ]);
+  const next = iterationPlan(workspace, { template: 'Semana {n+1}', startDate: '2027-01-11', finishDate: '2027-01-17' });
+  assert.equal(next.sources[0].name, 'Semana 03');
+});
+
 test('existing iterations are renamed one by one in Azure and the local copy follows them', async () => {
   const items = [{ id: 1, iterationPath: 'Project\\Release\\Sprint 25' }, { id: 2, iterationPath: 'Project' }];
   const workspace = project('Project', [iteration('a', 'Sprint 24', '2026-10-12', '2026-10-23'), iteration('b', 'Sprint 25', '2026-10-26', '2026-11-06')], items);

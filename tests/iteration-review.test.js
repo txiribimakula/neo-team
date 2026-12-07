@@ -122,7 +122,7 @@ test('review UI has one global input, every project in details, visible original
   const {readFile}=await import('node:fs/promises'),{runInNewContext}=await import('node:vm');
   const helpers=await import('../dist/sprint-name.js'),app=await readFile(new URL('../dist/app.js',import.meta.url),'utf8');
   const first=iteration('a','Wrong'),second={...iteration('b','Other'),path:'Other\\2025\\Sprint 2'};
-  const state={mode:'azure',iterationTemplate:'Semana {semana}-{semana+1}',workspace:{sources:[
+  const state={mode:'azure',iterationTemplate:'Semana {n}-{semana+1}',workspace:{sources:[
     {id:'a',config:{organization:'org',project:'Project',team:'Core Team'},iterations:[first],projectIterations:[first]},
     {id:'b',config:{organization:'org',project:'Other',team:'Other Team'},iterations:[],projectIterations:[second]},
   ]}};

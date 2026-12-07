@@ -6,8 +6,13 @@
 // any, the iteration stays in the folder of the last one.
 export const SPRINT_TOKENS = ['{n}', '{semana}', '{semana+1}', '{año}', '{mes}', '{día}', '\\'];
 const TOKEN = /\{\s*(n|semana|a[ñn]i?o|mes|d[ií]a)\s*(?:([+-])\s*(\d{1,3}))?\s*\}/gi;
-// Older patterns can contain a calendar year copied as plain text.
-export const calendarYearTemplate = template => template.replace(/\{[^{}]*\}|\b(?:19|20)\d{2}\b/g, part => part.startsWith('{') ? part : '{año}');
+// Older patterns can contain a literal year or use a counter as a calendar week.
+export function calendarTemplate(template) {
+  return template
+    .replace(/(\bsemana\s+)(?:\{\s*n\s*(?:([+-])\s*(\d{1,3}))?\s*\}|\d{1,3}\b)/gi,
+      (_, label, sign, offset) => `${label}{semana${sign ? sign + offset : ''}}`)
+    .replace(/\{[^{}]*\}|\b(?:19|20)\d{2}\b/g, part => part.startsWith('{') ? part : '{año}');
+}
 // Characters Azure DevOps does not accept in an iteration name ("\" separates folders).
 const INVALID = /[/$?*:"&<>#%|+\u0000-\u001f]/;
 const DAY = 86400000;

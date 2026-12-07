@@ -12,7 +12,7 @@ import { jiraView, ticketDetail, ticketHead, settingsFrom as jiraSettingsFrom, s
 import { matchesQuery, compileQuery } from './search.js';
 import { planningJiraView, parentOptions, PLANNING_JIRA_TABS } from './planning-jira.js';
 import { timelineView, timelineGroups, timelineStories, withFilter, newTimeline, editableRanges, storeRanges, resetRanges, addDay, zoomStep, DAY_WIDTH } from './timeline.js';
-import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange, calendarYearTemplate } from './sprint-name.js';
+import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange, calendarTemplate } from './sprint-name.js';
 import { hierarchy, ancestors, filterHierarchy, isExecutable, typeRank, hasPlanningCapacity, estimateFields, previousIteration, currentIteration, hasEnded, completedState, isCompleted, markSnapshot, localDay } from './hierarchy.js';
 const localFolderOf = el => localFolder(state, el.dataset.project, el.dataset.repository);
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -823,9 +823,9 @@ document.addEventListener('toggle',event=>{const id=event.target.dataset?.naming
 const savedTemplate=()=>state.iterationTemplate ?? Object.values(state.iterationTemplates ?? {})[0] ?? null;
 const namingTemplate=()=>{
   const saved=namingDrafts.global ?? savedTemplate();
-  if (saved!==null) return calendarYearTemplate(saved);
+  if (saved!==null) return calendarTemplate(saved);
   const [source]=namingSources(), iterations=source.projectIterations ?? source.iterations, last=latestIteration(iterations);
-  return calendarYearTemplate(guessTemplate(last?.name,sequence(iterations).position,last?.attributes?.startDate));
+  return calendarTemplate(guessTemplate(last?.name,sequence(iterations).position,last?.attributes?.startDate));
 };
 const namingTemplates=()=>({template:namingTemplate()});
 const namingNumbering=()=>globalNumbers(namingSources());
