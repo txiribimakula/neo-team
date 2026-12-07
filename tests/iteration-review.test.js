@@ -121,7 +121,7 @@ test('gateway creation and rename send separate tools; rename never sends dates'
 test('review UI has one global input, every project in details, visible original dates and proposed calendar names',async()=>{
   const {readFile}=await import('node:fs/promises'),{runInNewContext}=await import('node:vm');
   const helpers=await import('../dist/sprint-name.js'),app=await readFile(new URL('../dist/app.js',import.meta.url),'utf8');
-  const first=iteration('a','Wrong'),second={...iteration('b','Other'),path:'Other\\Other'};
+  const first=iteration('a','Wrong'),second={...iteration('b','Other'),path:'Other\\2025\\Sprint 2'};
   const state={mode:'azure',iterationTemplate:'Semana {semana}-{semana+1}',workspace:{sources:[
     {id:'a',config:{organization:'org',project:'Project',team:'Core Team'},iterations:[first],projectIterations:[first]},
     {id:'b',config:{organization:'org',project:'Other',team:'Other Team'},iterations:[],projectIterations:[second]},
@@ -138,7 +138,8 @@ test('review UI has one global input, every project in details, visible original
   assert.equal((result.html.match(/<details /g)??[]).length,2);
   assert.match(result.html,/<span class="naming-dates">26 oct 2026 — 6 nov 2026<\/span>/);
   assert.ok(result.html.includes('href="https://dev.azure.com/org/Project/_sprints/taskboard/Core%20Team/Project/Wrong"'));
-  assert.ok(result.html.includes('href="https://dev.azure.com/org/Other/_apis/wit/classificationnodes/Iterations/Other?api-version=7.1"'));
+  assert.ok(result.html.includes('href="https://dev.azure.com/org/Other/_sprints/taskboard/Other%20Team/Other/2025/Sprint%202"'));
+  assert.doesNotMatch(result.html,/\/_apis\//);
   state.mode='demo';
   assert.doesNotMatch(render().html,/class="naming-link"/);
   state.mode='azure';
@@ -166,6 +167,10 @@ test('review UI has one global input, every project in details, visible original
   assert.match(inferred.html,/<strong>Sprint 24 · 2025<\/strong>/);
   assert.match(inferred.html,/<ol class="naming-rows">.*Sprint 25 · 2026.*Sprint 24 · 2025.*Sin calendario.*<\/ol>/);
   assert.equal(inferred.name,'Sprint 24 · 2025');
+  state.iterationTemplate='Sprint {n} · 2026';
+  const saved=render();
+  assert.match(saved.html,/value="Sprint \{n\} · \{año\}"/);
+  assert.equal(saved.name,'Sprint 24 · 2025');
 });
 
 test('legacy global migration is persisted once and stays stable when projects are reordered',async()=>{

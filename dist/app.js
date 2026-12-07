@@ -12,7 +12,7 @@ import { jiraView, ticketDetail, ticketHead, settingsFrom as jiraSettingsFrom, s
 import { matchesQuery, compileQuery } from './search.js';
 import { planningJiraView, parentOptions, PLANNING_JIRA_TABS } from './planning-jira.js';
 import { timelineView, timelineGroups, timelineStories, withFilter, newTimeline, editableRanges, storeRanges, resetRanges, addDay, zoomStep, DAY_WIDTH } from './timeline.js';
-import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange } from './sprint-name.js';
+import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange, calendarYearTemplate } from './sprint-name.js';
 import { hierarchy, ancestors, filterHierarchy, isExecutable, typeRank, hasPlanningCapacity, estimateFields, previousIteration, currentIteration, hasEnded, completedState, isCompleted, markSnapshot, localDay } from './hierarchy.js';
 const localFolderOf = el => localFolder(state, el.dataset.project, el.dataset.repository);
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -823,9 +823,9 @@ document.addEventListener('toggle',event=>{const id=event.target.dataset?.naming
 const savedTemplate=()=>state.iterationTemplate ?? Object.values(state.iterationTemplates ?? {})[0] ?? null;
 const namingTemplate=()=>{
   const saved=namingDrafts.global ?? savedTemplate();
-  if (saved!==null) return saved;
+  if (saved!==null) return calendarYearTemplate(saved);
   const [source]=namingSources(), iterations=source.projectIterations ?? source.iterations, last=latestIteration(iterations);
-  return guessTemplate(last?.name,sequence(iterations).position,last?.attributes?.startDate);
+  return calendarYearTemplate(guessTemplate(last?.name,sequence(iterations).position,last?.attributes?.startDate));
 };
 const namingTemplates=()=>({template:namingTemplate()});
 const namingNumbering=()=>globalNumbers(namingSources());
@@ -846,7 +846,7 @@ const namingKind={past:'Anterior',current:'En curso',next:'Siguiente',other:'Sin
 // One line per iteration: its name now and after, and its dates. Proposed dates for
 // undated ones are dashed; the reasoning behind each row is on hover.
 function namingRows(plan, source) {
-  const { config }=source, teamIterations=new Map(source.iterations.map(i=>[i.id,i.path]));
+  const { config }=source;
   const calendar=new Intl.DateTimeFormat('es',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
   const fullDate=value=>{
     const parsed=value ? new Date(value) : null;
@@ -855,13 +855,9 @@ function namingRows(plan, source) {
   const range=(start,finish)=>start || finish ? `${fullDate(start)} — ${fullDate(finish)}` : '';
   return plan.rows.map(row=>{
     let currentName=`<s class="naming-from">${escape(row.from)}</s>`;
-    if (row.changed && state.mode==='azure' && config.organization) {
-      const path=teamIterations.get(row.id);
-      // Project iterations outside the team's sprint board still have their own Azure record.
-      const link=path && config.team ? taskboardUrl(config,path) :
-        `https://dev.azure.com/${encodeURIComponent(config.organization)}/${encodeURIComponent(config.project)}/_apis/wit/classificationnodes/Iterations/${row.from.split('\\').map(encodeURIComponent).join('/')}?api-version=7.1`;
-      const title=path && config.team ? 'Abrir el sprint en Azure DevOps' : 'Ver las fechas de la iteración en Azure DevOps';
-      currentName=`<a class="naming-link" href="${escape(link)}" target="_blank" rel="noopener noreferrer" title="${title}">${escape(row.from)}</a>`;
+    if (row.changed && state.mode==='azure' && config.organization && config.team) {
+      const link=taskboardUrl(config,[config.project,row.from].join('\\'));
+      currentName=`<a class="naming-link" href="${escape(link)}" target="_blank" rel="noopener noreferrer" title="Abrir el sprint en Azure DevOps">${escape(row.from)}</a>`;
     }
     const names=row.changed ? `${currentName}<span aria-hidden="true">→</span><strong>${escape(row.to) || '—'}</strong>` : `<strong>${escape(row.from)}</strong>`;
     const dates=range(row.startDate,row.finishDate) || (row.dateProposal?.startDate ? `<span class="date-proposal" title="Fechas propuestas">${range(row.dateProposal.startDate,row.dateProposal.finishDate)}</span>` : '<span class="date-missing">Sin fechas</span>');
@@ -875,7 +871,7 @@ function namingExample() {
 }
 function namingSection() {
   const plans=namingPlans(), changes=plans.reduce((sum,{plan})=>sum+plan.renames.length,0), problem=plans.find(({plan})=>plan.problem);
-  const unsaved=namingDrafts.global!==undefined && namingDrafts.global!==savedTemplate();
+  const unsaved=namingTemplate()!==savedTemplate() && (namingDrafts.global!==undefined || savedTemplate()!==null);
   const reasons=renameBlockReasons(plans,{...state.workspace,mode:state.mode});
   const projects=plans.map(({source,plan})=>`<details class="naming-project" data-naming-project="${escape(namingId(source))}" ${namingExpanded.has(namingId(source)) ? 'open' : ''}><summary><span>${escape(source.config.project)}</span><span class="naming-status ${plan.renames.length ? 'pending' : 'ok'}">${plan.renames.length ? `${plan.renames.length} por renombrar` : '<span aria-label="Al día">✓</span>'}</span></summary>${!source.projectIterations && state.mode!=='demo' ? '<p role="status">Histórico pendiente de descargar. Actualiza las iteraciones para leer el árbol completo del proyecto.</p>' : ''}<ol class="naming-rows">${namingRows(plan,source)}</ol></details>`).join('');
   const shared=renameCheck ? Object.entries(renameCheck.shared).flatMap(([id,iterations])=>Object.entries(iterations).map(([iteration,teams])=>{
@@ -885,7 +881,7 @@ function namingSection() {
   const actions=renameCheck
     ? `${shared.length ? `<ul class="naming-shared" aria-label="También usadas por">${shared.join('')}</ul>` : ''}<button type="button" class="button small primary" data-action="naming-confirm">${state.mode==='demo' ? 'Renombrar en el ejemplo' : 'Renombrar en Azure DevOps'}</button><button type="button" class="button small" data-action="naming-cancel">Cancelar</button>`
     : `${unsaved ? `<button type="button" class="button small" data-action="naming-save" ${problem ? 'disabled' : ''}>Guardar</button>` : ''}${changes || problem ? `<button type="button" class="button small primary" data-action="naming-apply" ${reasons.length ? 'disabled aria-describedby="naming-disabled-reason"' : ''}>Renombrar${changes ? ` ${changes}` : ''}</button>${reasons.length ? `<small id="naming-disabled-reason" role="status">${reasons.map(escape).join('<br>')}</small>` : ''}` : ''}`;
-  return `<section class="iteration-naming" aria-label="Nombre de las iteraciones"><div class="naming-head"><h3>Nombre de las iteraciones</h3><button type="button" class="icon-button" data-action="refresh-section" data-section="iterations" title="Actualizar histórico completo" aria-label="Actualizar histórico completo">↻</button></div><div class="naming-editor"><input data-naming="global" value="${escape(namingTemplate())}" maxlength="255" aria-label="Patrón de nombres para todos los proyectos"><span class="naming-example" aria-live="polite" title="Siguiente iteración"><span aria-hidden="true">→</span><strong>${escape(namingExample()) || '—'}</strong></span></div><span class="iteration-tokens">${SPRINT_TOKENS.map(token=>`<button type="button" data-action="iteration-token" data-token="${token}" title="Añadir ${token}">${token}</button>`).join('')}</span>${projects}<div class="naming-actions" id="naming-actions">${actions}</div></section>`;
+  return `<section class="iteration-naming" aria-label="Nombre de las iteraciones"><div class="naming-head"><h3>Nombre de las iteraciones</h3><button type="button" class="icon-button" data-action="refresh-section" data-section="iterations" title="Actualizar histórico completo" aria-label="Actualizar histórico completo">↻</button></div><div class="naming-editor"><input data-naming="global" value="${escape(namingDrafts.global ?? namingTemplate())}" maxlength="255" aria-label="Patrón de nombres para todos los proyectos"><span class="naming-example" aria-live="polite" title="Siguiente iteración"><span aria-hidden="true">→</span><strong>${escape(namingExample()) || '—'}</strong></span></div><span class="iteration-tokens">${SPRINT_TOKENS.map(token=>`<button type="button" data-action="iteration-token" data-token="${token}" title="Añadir ${token}">${token}</button>`).join('')}</span>${projects}<div class="naming-actions" id="naming-actions">${actions}</div></section>`;
 }
 function namingInput(el) {
   namingDrafts[el.dataset.naming]=el.value;namingFocus=el.dataset.naming;renameCheck=null;

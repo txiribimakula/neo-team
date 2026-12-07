@@ -97,6 +97,8 @@ test('renaming uses each iteration’s start year in both folder and name', () =
   assert.deepEqual(sources[0].renames.map(row => row.to), [
     '2025\\Sprint 24 · 2025', '2026\\Sprint 25 · 2026', '2027\\Sprint 26 · 2027',
   ]);
+  const legacy = iterationRenames(workspace, { template: '2026\\Sprint {n} · 2026' }, '2026-12-07');
+  assert.deepEqual(legacy.sources[0].renames, sources[0].renames);
 });
 
 test('existing iterations are renamed one by one in Azure and the local copy follows them', async () => {

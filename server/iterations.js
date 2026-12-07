@@ -1,13 +1,16 @@
 // New iterations of the team. Each project uses the shared global template and is
 // created next to its last iteration (or in the template's folders); the calendar
 // is then read again from Azure.
-import { sprintName, nameProblem, datesProblem, overlapping, latestIteration, renamePlan, relativePath, folderOf, leafOf, placeName, globalNumbers } from '../dist/sprint-name.js';
+import { sprintName, nameProblem, datesProblem, overlapping, latestIteration, renamePlan, relativePath, folderOf, leafOf, placeName, globalNumbers, calendarYearTemplate } from '../dist/sprint-name.js';
 import { sourcesOf } from './multi-project.js';
 import { refreshSection } from './refresh.js';
 
 const day = value => String(value ?? '').slice(0, 10);
 const sameDates = (iteration, startDate, finishDate) => day(iteration.attributes?.startDate) === startDate && day(iteration.attributes?.finishDate) === finishDate;
-const cleanTemplate = value => typeof value === 'string' && value.trim() && value.trim().length <= 255 ? value.trim() : '';
+const cleanTemplate = value => {
+  const template = typeof value === 'string' ? calendarYearTemplate(value.trim()) : '';
+  return template.length <= 255 ? template : '';
+};
 
 // Legacy clients may send a map, but conflicting project criteria are rejected.
 export function templatesFor(workspace, input) {
