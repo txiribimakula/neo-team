@@ -130,6 +130,20 @@ test('a saved week range uses the actual start and finish and the ISO year of it
   assert.equal(sprintName('{año}-{mes}-{día} · S{semana}', { startDate: '2025-12-29' }), '2025-12-29 · S01');
 });
 
+test('a repeating pattern lists every ISO week touched by the iteration', () => {
+  const workspace = project('Project', [
+    iteration('a', 'Short', '2026-03-02', '2026-03-13'),
+    iteration('b', 'Long', '2026-03-18', '2026-04-06'),
+    iteration('c', 'New year', '2026-12-30', '2027-01-08'),
+  ]);
+  const { sources } = iterationRenames(workspace, { template: '{año}\\[[S{semana}|-]]' });
+  assert.deepEqual(sources[0].renames.map(row => row.to), [
+    '2026\\S10-S11', '2026\\S12-S13-S14-S15', '2026\\S53-S01',
+  ]);
+  const next = iterationPlan(workspace, { template: '[[Semana {semana} ISO| · ]]', startDate: '2027-01-11', finishDate: '2027-01-15' });
+  assert.equal(next.sources[0].name, 'Semana 02 ISO');
+});
+
 test('existing iterations are renamed one by one in Azure and the local copy follows them', async () => {
   const items = [{ id: 1, iterationPath: 'Project\\Release\\Sprint 25' }, { id: 2, iterationPath: 'Project' }];
   const workspace = project('Project', [iteration('a', 'Sprint 24', '2026-10-12', '2026-10-23'), iteration('b', 'Sprint 25', '2026-10-26', '2026-11-06')], items);

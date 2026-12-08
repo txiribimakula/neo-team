@@ -11,8 +11,18 @@ function nameReader(template) {
   template = normalize(template);
   const tokens = []; let pattern = '', end = 0;
   for (const match of template.matchAll(NAME_TOKEN)) {
-    pattern += escapeRegex(template.slice(end, match.index)) + '(\\d+)';
-    tokens.push({ kind: match[1].toLowerCase(), offset: (match[2] === '-' ? -1 : 1) * Number(match[3] ?? 0) });
+    const [, prefix, suffix, separator, token, sign, offset] = match;
+    pattern += escapeRegex(template.slice(end, match.index));
+    if (separator !== undefined) {
+      const before = escapeRegex(prefix).replace(/^ /, ' ?');
+      const after = escapeRegex(suffix).replace(/ $/, ' ?');
+      const between = escapeRegex(`${suffix}${separator}${prefix}`.replace(/ +/g, ' '));
+      pattern += `${before}(\\d{2})(?:${between}\\d{2})*${after}`;
+      tokens.push({ kind: 'semana', offset: 0 });
+    } else {
+      pattern += '(\\d+)';
+      tokens.push({ kind: token.toLowerCase(), offset: (sign === '-' ? -1 : 1) * Number(offset ?? 0) });
+    }
     end = match.index + match[0].length;
   }
   const regex = new RegExp(`^${pattern + escapeRegex(template.slice(end))}$`, 'i');

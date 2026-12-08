@@ -30,6 +30,12 @@ test('week-only names use bounded dated references and flag missing or ambiguous
   assert.equal(proposal('Semana 46-47','Semana {semana}-{semana+1}',many).status,'ambiguous');
 });
 
+test('repeating week names are matched against the complete proposed date range',()=>{
+  const template='[[Semana {semana}| · ]] {año}';
+  assert.equal(proposal('Semana 46 · Semana 47 2026',template).startDate,'2026-11-09');
+  assert.equal(proposal('Semana 46 · Semana 48 2026',template).status,'ambiguous');
+});
+
 test('counters infer missing iterations using a consistent anchored cadence, including offsets',()=>{
   const refs=[iteration('one','Sprint 10','2026-10-12','2026-10-23'),iteration('two','Sprint 12','2026-11-09','2026-11-20')];
   const result=proposal('Sprint 11','Sprint {n}',refs);

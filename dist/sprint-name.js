@@ -5,12 +5,25 @@
 // offset, such as {semana+1} (the week after the start) or {n-1}. A "\" separates
 // folders: with one, the path starts at the project ("{año}\Sprint {n}"); without
 // any, the iteration stays in the folder of the last one.
-export const SPRINT_TOKENS = ['{n}', '{semana}', '{semanaFin}', '{semana+1}', '{año}', '{mes}', '{día}', '\\'];
-export const NAME_TOKEN = /\{\s*(n|semana(?:fin)?|a[ñn]i?o|mes|d[ií]a)\s*(?:([+-])\s*(\d{1,3}))?\s*\}/gi;
+export const SPRINT_TOKENS = ['{n}', '{semana}', '{semanaFin}', '{semana+1}', '[[S{semana}|-]]', '{año}', '{mes}', '{día}', '\\'];
+const WEEK_REPEAT = /\[\[([^{}\[\]\\|]*)\{\s*semana\s*\}([^{}\[\]\\|]*)\|([^{}\[\]\\|]+)\]\]/i;
+const SINGLE_TOKEN = /\{\s*(n|semana(?:fin)?|a[ñn]i?o|mes|d[ií]a)\s*(?:([+-])\s*(\d{1,3}))?\s*\}/i;
+export const NAME_TOKEN = new RegExp(`${WEEK_REPEAT.source}|${SINGLE_TOKEN.source}`, 'gi');
 export const usesWeekYear = template => /\{\s*semana(?:fin)?\s*(?:[+-]\s*\d{1,3})?\s*\}/i.test(template) &&
   !/\{\s*(?:mes|d[ií]a)\s*(?:[+-]\s*\d{1,3})?\s*\}/i.test(template);
 // Older patterns can contain a literal year or use a counter as a calendar week.
 export function calendarTemplate(template) {
+  const parts = [];
+  let end = 0;
+  for (const block of template.matchAll(new RegExp(WEEK_REPEAT, 'gi'))) {
+    parts.push(normalizeCalendarTokens(template.slice(end, block.index)), block[0]);
+    end = block.index + block[0].length;
+  }
+  parts.push(normalizeCalendarTokens(template.slice(end)));
+  return parts.join('');
+}
+
+function normalizeCalendarTokens(template) {
   return template
     .replace(/(\bsem(?:ana)?s?\.?\s+)(?:\d{1,3}\b|\{\s*n\s*\}|\{\s*semana\s*\})(\s*[-–]\s*)(?:\d{1,3}\b|\{\s*n\s*\})/gi,
       '$1{semana}$2{semanaFin}')
@@ -44,10 +57,22 @@ export function isoWeek(value) {
 
 const lastNumber = name => Number(String(name ?? '').match(/(\d+)(?!.*\d)/)?.[1] ?? 0);
 
+function repeatWeeks(startDate, finishDate, prefix, suffix, separator) {
+  if (datesProblem(startDate, finishDate)) return '';
+  const start = at(startDate), finish = at(finishDate), weeks = [];
+  const monday = +start - ((start.getUTCDay() + 6) % 7) * DAY;
+  for (let date = monday; date <= finish; date += 7 * DAY) {
+    const week = isoWeek(new Date(Math.max(date, +start)).toISOString().slice(0, 10));
+    weeks.push(`${prefix}${pad(week)}${suffix}`);
+  }
+  return weeks.join(separator);
+}
+
 // {n} is the given number, or the one after the last number of the previous name.
 export function sprintName(template, { startDate, finishDate, previousName = '', number }) {
   const pattern = String(template ?? ''), weekYear = usesWeekYear(pattern);
-  return pattern.replace(NAME_TOKEN, (_, token, sign, amount) => {
+  return pattern.replace(NAME_TOKEN, (_, prefix, suffix, separator, token, sign, amount) => {
+    if (separator !== undefined) return repeatWeeks(startDate, finishDate, prefix, suffix, separator);
     const offset = (sign === '-' ? -1 : 1) * Number(amount ?? 0), kind = token.toLowerCase();
     if (kind === 'n') return String((number ?? lastNumber(previousName) + 1) + offset);
     if (!valid(startDate)) return '';
