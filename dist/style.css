@@ -1118,14 +1118,15 @@ details.naming-project{display:block;border-top:1px solid var(--line);padding-to
 .naming-project summary{list-style:none}.naming-project summary::-webkit-details-marker{display:none}
 .naming-project summary::before{content:"";width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);transition:transform .15s;margin:0 2px}
 .naming-project[open] summary::before{transform:rotate(45deg)}
-.naming-row{display:grid;grid-template-columns:84px minmax(0,1fr) auto;align-items:center;gap:4px 12px;cursor:default}
+.naming-row{display:grid;grid-template-columns:84px minmax(0,1fr) fit-content(48%);align-items:center;gap:4px 12px;cursor:default}
 .naming-names{display:flex;align-items:baseline;gap:8px;min-width:0;flex-wrap:wrap}
 .naming-names strong{color:var(--ink)}
 .naming-row:not(.changed) .naming-names strong{font-weight:500;color:var(--muted)}
 .naming-from{color:var(--muted);text-decoration-color:#b5c0b9}
 .naming-link{color:#17659a;text-decoration:underline;overflow-wrap:anywhere}
 .naming-names [aria-hidden]{color:var(--muted)}
-.naming-dates{font-size:12px;color:var(--muted);white-space:nowrap}
+.naming-dates{display:grid;gap:4px;font-size:12px;color:var(--muted);line-height:1.5}
+.naming-week{white-space:nowrap}
 .naming-dates .date-proposal{border:1px dashed #91ad81;border-radius:6px;padding:2px 7px;color:#2f6b41}
 .naming-dates .date-missing{color:#a0a8b3}
 .naming-row small{grid-column:2/-1;padding-left:0}

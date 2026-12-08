@@ -136,7 +136,7 @@ test('review UI has one global input, every project in details, visible original
   const result=render();
   assert.equal((result.html.match(/data-naming="global"/g)??[]).length,1);
   assert.equal((result.html.match(/<details /g)??[]).length,2);
-  assert.match(result.html,/<span class="naming-dates">26 oct 2026 — 6 nov 2026<\/span>/);
+  assert.match(result.html,/<time datetime="2026-10-26">26 oct 2026<\/time> <span class="naming-week">\(semana ISO 44 de 2026\)<\/span> — <time datetime="2026-11-06">6 nov 2026<\/time> <span class="naming-week">\(semana ISO 45 de 2026\)<\/span>/);
   assert.ok(result.html.includes('href="https://dev.azure.com/org/Project/_sprints/taskboard/Core%20Team/Project/Wrong"'));
   assert.ok(result.html.includes('href="https://dev.azure.com/org/Other/_sprints/taskboard/Other%20Team/Other/2025/Sprint%202"'));
   assert.doesNotMatch(result.html,/\/_apis\//);
@@ -165,6 +165,7 @@ test('review UI has one global input, every project in details, visible original
   const inferred=render();
   assert.match(inferred.html,/value="Sprint \{n\} · \{año\}"/);
   assert.match(inferred.html,/<strong>Sprint 24 · 2025<\/strong>/);
+  assert.match(inferred.html,/<time datetime="2025-12-29">29 dic 2025<\/time> <span class="naming-week">\(semana ISO 01 de 2026\)<\/span>/);
   assert.match(inferred.html,/<ol class="naming-rows">.*Sprint 25 · 2026.*Sprint 24 · 2025.*Sin calendario.*<\/ol>/);
   assert.equal(inferred.name,'Sprint 24 · 2025');
   state.iterationTemplate='Sprint {n} · 2026';

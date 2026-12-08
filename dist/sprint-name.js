@@ -34,6 +34,8 @@ function isoThursday(value) {
   return new Date(+date + (3 - (date.getUTCDay() + 6) % 7) * DAY);
 }
 
+export const isoWeekYear = value => isoThursday(value).getUTCFullYear();
+
 export function isoWeek(value) {
   const thursday = isoThursday(value), first = new Date(thursday);
   first.setUTCMonth(0, 1);
@@ -53,7 +55,7 @@ export function sprintName(template, { startDate, finishDate, previousName = '',
     if (kind === 'semanafin') return valid(finishDate) ? pad(isoWeek(addDays(finishDate, offset * 7))) : '';
     if (kind === 'mes') { const date = at(startDate); date.setUTCDate(1); date.setUTCMonth(date.getUTCMonth() + offset); return pad(date.getUTCMonth() + 1); }
     if (kind.startsWith('d')) return pad(at(addDays(startDate, offset)).getUTCDate());
-    return String((weekYear ? isoThursday(startDate) : at(startDate)).getUTCFullYear() + offset);
+    return String((weekYear ? isoWeekYear(startDate) : at(startDate).getUTCFullYear()) + offset);
   }).split('\\').map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\\');
 }
 
@@ -65,7 +67,7 @@ export function guessTemplate(previousName, position = 0, startDate) {
   if (!counter) return `${name} {n}`;
   const start = day(startDate);
   const year = valid(start) ? start.slice(0, 4) : null;
-  const weekYear = year && usesWeekYear(calendarTemplate(name)) ? String(isoThursday(start).getUTCFullYear()) : year;
+  const weekYear = year && usesWeekYear(calendarTemplate(name)) ? String(isoWeekYear(start)) : year;
   return name.replace(/\d+/g, (digits, index) => {
     if (digits === year || digits === weekYear) return '{año}';
     return index === counter.index ? '{n}' : digits;
@@ -102,7 +104,7 @@ export function sequence(iterations) {
       const start = day(list[index].attributes?.startDate);
       if (!valid(start)) return;
       const date = at(start);
-      if (n[p] === date.getUTCFullYear() || n[p] === isoThursday(start).getUTCFullYear()) score -= 3;
+      if (n[p] === date.getUTCFullYear() || n[p] === isoWeekYear(start)) score -= 3;
       if (n[p] === isoWeek(start)) score -= 2;
       if (n[p] === date.getUTCMonth() + 1 || n[p] === date.getUTCDate()) score -= 1;
     });

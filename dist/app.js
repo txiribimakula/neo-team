@@ -12,7 +12,7 @@ import { jiraView, ticketDetail, ticketHead, settingsFrom as jiraSettingsFrom, s
 import { matchesQuery, compileQuery } from './search.js';
 import { planningJiraView, parentOptions, PLANNING_JIRA_TABS } from './planning-jira.js';
 import { timelineView, timelineGroups, timelineStories, withFilter, newTimeline, editableRanges, storeRanges, resetRanges, addDay, zoomStep, DAY_WIDTH } from './timeline.js';
-import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange, calendarTemplate } from './sprint-name.js';
+import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange, calendarTemplate, datesProblem, isoWeek, isoWeekYear } from './sprint-name.js';
 import { hierarchy, ancestors, filterHierarchy, isExecutable, typeRank, hasPlanningCapacity, estimateFields, previousIteration, currentIteration, hasEnded, completedState, isCompleted, markSnapshot, localDay } from './hierarchy.js';
 const localFolderOf = el => localFolder(state, el.dataset.project, el.dataset.repository);
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -848,11 +848,12 @@ const namingKind={past:'Anterior',current:'En curso',next:'Siguiente',other:'Sin
 function namingRows(plan, source) {
   const { config }=source;
   const calendar=new Intl.DateTimeFormat('es',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
-  const fullDate=value=>{
-    const parsed=value ? new Date(value) : null;
-    return parsed && Number.isFinite(+parsed) ? calendar.format(parsed) : 'Sin fecha';
+  const endpoint=value=>{
+    if (datesProblem(value,value)) return '<span class="date-missing">Sin fecha válida</span>';
+    const week=String(isoWeek(value)).padStart(2,'0');
+    return `<time datetime="${value}">${calendar.format(new Date(value))}</time> <span class="naming-week">(semana ISO ${week} de ${isoWeekYear(value)})</span>`;
   };
-  const range=(start,finish)=>start || finish ? `${fullDate(start)} — ${fullDate(finish)}` : '';
+  const range=(start,finish)=>`${endpoint(start)} — ${endpoint(finish)}`;
   return plan.rows.map(row=>{
     let currentName=`<s class="naming-from">${escape(row.from)}</s>`;
     if (row.changed && state.mode==='azure' && config.organization && config.team) {
@@ -860,7 +861,9 @@ function namingRows(plan, source) {
       currentName=`<a class="naming-link" href="${escape(link)}" target="_blank" rel="noopener noreferrer" title="Abrir el sprint en Azure DevOps">${escape(row.from)}</a>`;
     }
     const names=row.changed ? `${currentName}<span aria-hidden="true">→</span><strong>${escape(row.to) || '—'}</strong>` : `<strong>${escape(row.from)}</strong>`;
-    const dates=range(row.startDate,row.finishDate) || (row.dateProposal?.startDate ? `<span class="date-proposal" title="Fechas propuestas">${range(row.dateProposal.startDate,row.dateProposal.finishDate)}</span>` : '<span class="date-missing">Sin fechas</span>');
+    const originalDates=row.startDate || row.finishDate ? `<span>${range(row.startDate,row.finishDate)}</span>` : '';
+    const proposedDates=row.dateProposal?.startDate ? `<span class="date-proposal">Fechas propuestas · ${range(row.dateProposal.startDate,row.dateProposal.finishDate)}</span>` : '';
+    const dates=originalDates+proposedDates || '<span class="date-missing">Sin fechas</span>';
     return `<li class="naming-row kind-${row.kind==='next' ? 'future' : row.kind} ${row.changed ? 'changed' : ''} ${row.problem ? 'invalid' : ''}" title="${escape(row.dateProposal?.explanation ?? row.explanation ?? '')}"><span class="iteration-when">${namingKind[row.kind]}</span><span class="naming-names">${names}</span><span class="naming-dates">${dates}</span>${row.problem ? `<small role="alert">${escape(row.problem)}</small>` : ''}</li>`;
   }).join('');
 }
