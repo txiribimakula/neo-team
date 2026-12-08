@@ -70,16 +70,46 @@ export function addDemoIteration(workspace, plan) {
 
 // Every dated project iteration uses the global template and range counter.
 // Identifiers, work items and original dates stay attached to the iteration.
-export function iterationRenames(workspace, input, today) {
+function renameSources(workspace, scope) {
   if (!workspace) throw new Error('Importa un equipo primero.');
   if (Object.keys(workspace.drafts ?? {}).length || Object.keys(workspace.capacityDrafts ?? {}).length || workspace.pendingComments?.length) throw new Error('Sincroniza o descarta los cambios pendientes antes de renombrar iteraciones.');
-  if (workspace.mode === 'azure' && sourcesOf(workspace).some(s => !s.projectIterations)) throw new Error('Actualiza las iteraciones para revisar el histórico completo antes de renombrar.');
+  const sources = sourcesOf(workspace), kind = scope?.kind ?? 'global';
+  if (!['global', 'project', 'team', 'iteration'].includes(kind)) throw new Error('Elige un alcance válido.');
+  const selected = kind === 'global' ? sources : sources.filter(source => source.config.project === scope.project);
+  if (!selected.length) throw new Error('No se encontró el proyecto seleccionado.');
+  if (workspace.mode === 'azure' && selected.some(s => !s.projectIterations)) throw new Error('Actualiza las iteraciones para revisar el histórico completo antes de renombrar.');
+  return selected;
+}
+
+export async function planIterationRenames(workspace, input, azure) {
+  const [source] = renameSources(workspace, input.scope);
+  let teamIds;
+  if (input.scope?.kind === 'team') {
+    if (workspace.mode === 'azure') {
+      await azure.open(source.config);
+      teamIds = await azure.teamIterationIds(source.config);
+    } else teamIds = new Set(source.iterations.map(i => i.id));
+  }
+  return iterationRenames(workspace, input, undefined, teamIds);
+}
+
+export function iterationRenames(workspace, input, today, teamIds) {
+  const targets = renameSources(workspace, input.scope), scope = input.scope;
   const templates = templatesFor(workspace, input);
   const numbering = globalNumbers(sourcesOf(workspace));
-  const sources = sourcesOf(workspace).filter(source => templates[source.id]).map(source => {
+  const sources = targets.filter(source => templates[source.id]).map(source => {
     const iterations = source.projectIterations ?? source.iterations;
-    const { renames, problem } = renamePlan(iterations, templates[source.id], today, numbering.forIterations(iterations));
+    let ids;
+    if (scope?.kind === 'iteration') {
+      if (!iterations.some(i => i.id === scope.iterationId)) throw new Error('No se encontró la iteración seleccionada.');
+      ids = new Set([scope.iterationId]);
+    } else if (scope?.kind === 'team') {
+      if (!teamIds) throw new Error('Comprueba qué iteraciones usa el equipo antes de renombrar.');
+      ids = teamIds;
+    }
+    const { rows, renames, problem } = renamePlan(iterations, templates[source.id], today, numbering.forIterations(iterations), ids);
     if (problem) throw new Error(`${source.config.project}: ${problem}`);
+    if (scope?.kind === 'iteration' && rows[0]?.kind === 'other') throw new Error('La iteración necesita fechas válidas para proponer un nombre.');
     return { source, renames };
   });
   if (!sources.some(s => s.renames.length)) throw new Error('Las iteraciones ya siguen el criterio.');

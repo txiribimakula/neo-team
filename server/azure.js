@@ -277,6 +277,11 @@ export class AzureGateway {
     if (result.unreadable) this.report('info', `No se pudieron leer las iteraciones de ${result.unreadable} equipo${result.unreadable === 1 ? '' : 's'} de ${config.project}.`);
     return includeCurrent ? result : result.shared;
   }
+  async teamIterationIds(config) {
+    const iterations = await this.call('work', { action: 'list_team_iterations', project: config.project, team: config.team });
+    if (!Array.isArray(iterations) || iterations.some(i => typeof i?.id !== 'string')) throw new Error('Azure DevOps no devolvió una lista válida de iteraciones del equipo.');
+    return new Set(iterations.map(i => i.id));
+  }
   async updateMemberCapacity(config, iterationId, teamMemberId, activities, daysOff) {
     const raw = await this.call('neo_team_capacity_write', { project: config.project, team: config.team, iterationId, teamMemberId, activities, daysOff });
     return { activities: raw.activities ?? [], daysOff: raw.daysOff ?? [] };

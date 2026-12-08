@@ -2,7 +2,7 @@ import { planningSection, planningFilters, savePlanningFilter } from './planning
 import { globalTemplate, saveGlobalTemplate } from './iteration-settings.js';
 import { availableImportRules } from './import-query.js';
 import {refreshSection,downloadCapacity} from './refresh.js';
-import { iterationPlan, createIteration, addDemoIteration, templatesFor, iterationRenames, sharedIterations, renameIterations, renameLocally } from './iterations.js';
+import { iterationPlan, createIteration, addDemoIteration, templatesFor, planIterationRenames, sharedIterations, renameIterations, renameLocally } from './iterations.js';
 import { reviewIterationDeletion, deleteIteration } from './iteration-deletion.js';
 import { mergeProjects, sourcesOf, sourceId } from './multi-project.js';
 import http from 'node:http';
@@ -170,6 +170,7 @@ let busy = false;
 let importProgress = null;
 let operation = null;
 let iterationDeletionReview = null;
+let iterationRenameReview = null;
 planner.onProgress = message => { if (operation) operation = {...operation,message,updatedAt:Date.now()}; };
 let stateReview = null;
 let security = null;
@@ -1033,20 +1034,29 @@ const server = http.createServer(async (req, res) => {
           planner.review = null;
           return json(res, { result: { warning }, state: publicState({ operationComplete:true }) });
         } else if(path==='/api/iteration-rename-check') {
-          // Before renaming: the other teams that use these iterations.
+          iterationRenameReview = null;
           let plan;
-          try { plan=iterationRenames(store.data[store.data.mode],input); } catch(error) { throw fail(error.message); }
+          try { plan=await planIterationRenames(store.data[store.data.mode],input,azure); } catch(error) { throw fail(error.message); }
           const shared=store.data.mode==='demo' ? {} : await sharedIterations(plan,azure,progress=>{operation={...operation,...progress,step:null,updatedAt:Date.now()};});
-          return json(res,{result:{shared},state:publicState({operationComplete:true})});
+          const reviewId=randomBytes(16).toString('hex');
+          iterationRenameReview={reviewId,version:store.data.version,plan};
+          const projects=plan.sources.filter(({renames})=>renames.length).map(({source,renames})=>({
+            project:source.config.project, team:source.config.team,
+            changes:renames.map(({id,from,to})=>({from,to,teams:shared[source.id]?.[id] ?? []})),
+          }));
+          return json(res,{result:{reviewId,projects},state:publicState({operationComplete:true})});
         } else if(path==='/api/iteration-rename') {
-          let plan;
-          try { plan=iterationRenames(store.data[store.data.mode],input); } catch(error) { throw fail(error.message); }
+          const review=iterationRenameReview;
+          if (!review || review.reviewId!==input.reviewId || review.version!==store.data.version) throw fail('Vuelve a revisar los nombres antes de renombrar.',409);
+          iterationRenameReview=null;
+          const {plan}=review;
           let result;
           if(store.data.mode==='demo') result={workspace:renameLocally(structuredClone(store.data.demo),plan.sources.flatMap(({source,renames})=>renames.map(rename=>({source,rename})))),failure:null};
           else result=await renameIterations(store.data.azure,plan,azure,store.data.stateRules ?? [],progress=>{operation={...operation,...progress,step:null,updatedAt:Date.now()};});
           const data=withTemplates(structuredClone(store.data),plan.templates);data[data.mode]=result.workspace;
           step('Guardando la copia local…');await store.save(data);planner.review=null;
           if(result.failure) throw result.failure;
+          return json(res,{result:{count:plan.sources.reduce((total,source)=>total+source.renames.length,0)},state:publicState({operationComplete:true})});
         } else if(path==='/api/download-capacity') {
           const workspace=await downloadCapacity(store.data.azure,input.iterationId,azure,progress=>{operation={...operation,...progress,step:null,updatedAt:Date.now()};});
           const data=structuredClone(store.data);data.azure=workspace;

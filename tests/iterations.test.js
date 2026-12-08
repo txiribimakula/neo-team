@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sprintName, guessTemplate, nextDates, nameProblem, isoWeek, latestIteration, sequence, renamePlan } from '../dist/sprint-name.js';
-import { iterationPlan, createIteration, addDemoIteration, iterationRenames, renameIterations, renameLocally } from '../server/iterations.js';
+import { iterationPlan, createIteration, addDemoIteration, iterationRenames, planIterationRenames, renameIterations, renameLocally } from '../server/iterations.js';
 import { mergeProjects } from '../server/multi-project.js';
 import { createDemo } from '../server/demo.js';
 
@@ -118,19 +118,19 @@ test('a calendar week restarts in January even when the sprint counter keeps gro
   ]);
 });
 
-test('a saved week range uses the actual start and finish and the ISO year of its first week', () => {
+test('a saved week range uses the ISO year of its first counted week', () => {
   const workspace = project('Project', [
     iteration('a', 'Sprint 300', '2025-12-29', '2026-01-16'),
     iteration('b', 'Sprint 301', '2027-01-01', '2027-01-08'),
   ]);
   const { sources } = iterationRenames(workspace, { template: 'Semana 44-45 {año}' });
   assert.deepEqual(sources[0].renames.map(row => row.to), [
-    'Release\\Semana 01-03 2026', 'Release\\Semana 53-01 2026',
+    'Release\\Semana 01-03 2026', 'Release\\Semana 01-01 2027',
   ]);
   assert.equal(sprintName('{año}-{mes}-{día} · S{semana}', { startDate: '2025-12-29' }), '2025-12-29 · S01');
 });
 
-test('a repeating pattern lists every ISO week touched by the iteration', () => {
+test('a repeating pattern includes weeks with a weekday majority and skips a trailing Monday', () => {
   const workspace = project('Project', [
     iteration('a', 'Short', '2026-03-02', '2026-03-13'),
     iteration('b', 'Long', '2026-03-18', '2026-04-06'),
@@ -138,10 +138,12 @@ test('a repeating pattern lists every ISO week touched by the iteration', () => 
   ]);
   const { sources } = iterationRenames(workspace, { template: '{año}\\[[S{semana}|-]]' });
   assert.deepEqual(sources[0].renames.map(row => row.to), [
-    '2026\\S10-S11', '2026\\S12-S13-S14-S15', '2026\\S53-S01',
+    '2026\\S10-S11', '2026\\S12-S13-S14', '2026\\S53-S01',
   ]);
   const next = iterationPlan(workspace, { template: '[[Semana {semana} ISO| · ]]', startDate: '2027-01-11', finishDate: '2027-01-15' });
   assert.equal(next.sources[0].name, 'Semana 02 ISO');
+  assert.equal(sprintName('[[S{semana}|-]]', { startDate: '2026-03-02', finishDate: '2026-03-25' }), 'S10-S11-S12-S13');
+  assert.equal(sprintName('[[S{semana}|-]]', { startDate: '2026-03-05', finishDate: '2026-03-09' }), 'S10');
 });
 
 test('existing iterations are renamed one by one in Azure and the local copy follows them', async () => {
@@ -180,4 +182,23 @@ test('one global template and counter apply to every project, including legacy r
   const local=renameLocally(structuredClone(workspace),renames.sources.flatMap(({source,renames})=>renames.map(rename=>({source,rename}))));
   assert.equal(local.sources[1].projectIterations[0].name,'Iter 7');
   assert.deepEqual(local.sources.map(s=>s.projectIterations[0].attributes),workspace.sources.map(s=>s.projectIterations[0].attributes));
+});
+
+test('renaming can target one sprint, a team including historical members, or a full project', async () => {
+  const a = iteration('a1', 'Sprint 1', '2026-03-02', '2026-03-06', 'A\\Sprint 1');
+  const a2 = iteration('a2', 'Sprint 2', '2026-03-09', '2026-03-13', 'A\\Sprint 2');
+  const b = iteration('b1', 'Sprint 1', '2026-03-02', '2026-03-06', 'B\\Sprint 1');
+  const workspace = mergeProjects(project('A', [a, a2]), project('B', [b]));
+  workspace.sources[0].iterations = [a2];
+  const ids = plan => plan.sources.flatMap(source => source.renames.map(row => row.id));
+  const template = 'Iteration {n}';
+  assert.deepEqual(ids(iterationRenames(workspace, { template })), ['a1', 'a2', 'b1']);
+  assert.deepEqual(ids(iterationRenames(workspace, { template, scope: { kind: 'iteration', project: 'A', iterationId: 'a2' } })), ['a2']);
+  assert.deepEqual(ids(iterationRenames(workspace, { template, scope: { kind: 'project', project: 'A' } })), ['a1', 'a2']);
+  const teamPlan = await planIterationRenames(workspace, { template, scope: { kind: 'team', project: 'A' } }, {
+    open: async () => {},
+    teamIterationIds: async config => { assert.equal(config.project, 'A'); return new Set(['a1']); },
+  });
+  assert.deepEqual(ids(teamPlan), ['a1']);
+  assert.throws(() => iterationRenames(workspace, { template: 'Sprint {n+1}', scope: { kind: 'iteration', project: 'A', iterationId: 'a1' } }), /otra iteración con ese nombre/);
 });

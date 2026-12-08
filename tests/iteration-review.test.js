@@ -147,7 +147,10 @@ test('review UI has one global input, every project in details, visible original
   state.mode='azure';
   assert.match(result.html,/<strong class="naming-diff"><ins>Semana 44-45<\/ins><\/strong>/);
   assert.equal(result.name,'Semana 44-45');
-  const button=html=>html.match(/<button[^>]*data-action="naming-apply"[^>]*>/)[0];
+  assert.match(result.html,/data-scope="iteration" data-project="Project" data-iteration="a"/);
+  assert.match(result.html,/data-scope="team" data-project="Project"/);
+  assert.match(result.html,/data-scope="project" data-project="Project"/);
+  const button=html=>html.match(/<button[^>]*data-scope="global"[^>]*>/)[0];
   assert.doesNotMatch(button(result.html),/disabled|aria-describedby/);
   state.workspace.sources[1].projectIterations=undefined;
   const blocked=render().html;
@@ -175,6 +178,12 @@ test('review UI has one global input, every project in details, visible original
   const saved=render();
   assert.match(saved.html,/value="Sprint \{n\} · \{año\}"/);
   assert.equal(saved.name,'Sprint 24 · 2025');
+  state.iterationTemplate='[[S{semana}|-]] {año}';
+  source.iterations[0].attributes.finishDate='2026-01-12T00:00:00Z';
+  const holidayExtension=render();
+  assert.equal(holidayExtension.name,'S01-S02 2026');
+  assert.match(holidayExtension.html,/Semanas para el nombre · 01 de 2026 — 02 de 2026/);
+  assert.match(holidayExtension.html,/<time datetime="2026-01-12">12 ene 2026<\/time>/);
 });
 
 test('legacy global migration is persisted once and stays stable when projects are reordered',async()=>{

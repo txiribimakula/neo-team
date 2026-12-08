@@ -1,7 +1,7 @@
 // New iterations: their name comes from a template and their dates follow the
 // cadence of the last ones. {n} continues the number of the previous iteration;
-// Date tokens use the start, except {semanaFin}, which uses the finish.
-// In week-based names, {año} is the ISO week-year. Each token takes an
+// Week tokens use the weeks with a majority of weekdays in the iteration.
+// In week-based names, {año} is the ISO year of the first counted week. Each token takes an
 // offset, such as {semana+1} (the week after the start) or {n-1}. A "\" separates
 // folders: with one, the path starts at the project ("{año}\Sprint {n}"); without
 // any, the iteration stays in the folder of the last one.
@@ -9,7 +9,8 @@ export const SPRINT_TOKENS = ['{n}', '{semana}', '{semanaFin}', '{semana+1}', '[
 const WEEK_REPEAT = /\[\[([^{}\[\]\\|]*)\{\s*semana\s*\}([^{}\[\]\\|]*)\|([^{}\[\]\\|]+)\]\]/i;
 const SINGLE_TOKEN = /\{\s*(n|semana(?:fin)?|a[ñn]i?o|mes|d[ií]a)\s*(?:([+-])\s*(\d{1,3}))?\s*\}/i;
 export const NAME_TOKEN = new RegExp(`${WEEK_REPEAT.source}|${SINGLE_TOKEN.source}`, 'gi');
-export const usesWeekYear = template => /\{\s*semana(?:fin)?\s*(?:[+-]\s*\d{1,3})?\s*\}/i.test(template) &&
+export const hasWeekTokens = template => /\{\s*semana(?:fin)?\s*(?:[+-]\s*\d{1,3})?\s*\}/i.test(template);
+export const usesWeekYear = template => hasWeekTokens(template) &&
   !/\{\s*(?:mes|d[ií]a)\s*(?:[+-]\s*\d{1,3})?\s*\}/i.test(template);
 // Older patterns can contain a literal year or use a counter as a calendar week.
 export function calendarTemplate(template) {
@@ -57,30 +58,36 @@ export function isoWeek(value) {
 
 const lastNumber = name => Number(String(name ?? '').match(/(\d+)(?!.*\d)/)?.[1] ?? 0);
 
-function repeatWeeks(startDate, finishDate, prefix, suffix, separator) {
-  if (datesProblem(startDate, finishDate)) return '';
-  const start = at(startDate), finish = at(finishDate), weeks = [];
+export function iterationWeeks(startDate, finishDate) {
+  if (datesProblem(startDate, finishDate)) return [];
+  const start = at(startDate), finish = +at(finishDate), weeks = [];
   const monday = +start - ((start.getUTCDay() + 6) % 7) * DAY;
-  for (let date = monday; date <= finish; date += 7 * DAY) {
-    const week = isoWeek(new Date(Math.max(date, +start)).toISOString().slice(0, 10));
-    weeks.push(`${prefix}${pad(week)}${suffix}`);
+  let bestWeek, mostWeekdays = -1;
+  for (let week = monday; week <= finish; week += 7 * DAY) {
+    const first = Math.max(week, +start), friday = week + 4 * DAY;
+    const weekdays = Math.max(0, (Math.min(friday, finish) - first) / DAY + 1);
+    const date = new Date(first).toISOString().slice(0, 10);
+    if (weekdays >= 3) weeks.push(date);
+    if (weekdays > mostWeekdays) { bestWeek = date; mostWeekdays = weekdays; }
   }
-  return weeks.join(separator);
+  return weeks.length ? weeks : [bestWeek];
 }
 
 // {n} is the given number, or the one after the last number of the previous name.
 export function sprintName(template, { startDate, finishDate, previousName = '', number }) {
   const pattern = String(template ?? ''), weekYear = usesWeekYear(pattern);
+  const weeks = hasWeekTokens(pattern) ? iterationWeeks(startDate, finishDate) : [];
+  const firstWeek = weeks[0] ?? startDate, lastWeek = weeks.at(-1) ?? finishDate;
   return pattern.replace(NAME_TOKEN, (_, prefix, suffix, separator, token, sign, amount) => {
-    if (separator !== undefined) return repeatWeeks(startDate, finishDate, prefix, suffix, separator);
+    if (separator !== undefined) return weeks.map(date => `${prefix}${pad(isoWeek(date))}${suffix}`).join(separator);
     const offset = (sign === '-' ? -1 : 1) * Number(amount ?? 0), kind = token.toLowerCase();
     if (kind === 'n') return String((number ?? lastNumber(previousName) + 1) + offset);
     if (!valid(startDate)) return '';
-    if (kind === 'semana') return pad(isoWeek(addDays(startDate, offset * 7)));
-    if (kind === 'semanafin') return valid(finishDate) ? pad(isoWeek(addDays(finishDate, offset * 7))) : '';
+    if (kind === 'semana') return pad(isoWeek(addDays(firstWeek, offset * 7)));
+    if (kind === 'semanafin') return valid(lastWeek) ? pad(isoWeek(addDays(lastWeek, offset * 7))) : '';
     if (kind === 'mes') { const date = at(startDate); date.setUTCDate(1); date.setUTCMonth(date.getUTCMonth() + offset); return pad(date.getUTCMonth() + 1); }
     if (kind.startsWith('d')) return pad(at(addDays(startDate, offset)).getUTCDate());
-    return String((weekYear ? isoWeekYear(startDate) : at(startDate).getUTCFullYear()) + offset);
+    return String((weekYear ? isoWeekYear(firstWeek) : at(startDate).getUTCFullYear()) + offset);
   }).split('\\').map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\\');
 }
 
@@ -197,9 +204,11 @@ export function renameBlockReasons(plans, workspace) {
 // The team's iterations with the name a template gives them, each keeping its own
 // number. Only dated ones: the date tokens need a start. The renames come in an
 // order where no target is still taken by another iteration of the list.
-export function renamePlan(iterations, template, today = new Date().toISOString().slice(0, 10), numbers = sequence(iterations).numbers) {
-  const list = dated(iterations), lower = value => value.toLowerCase();
-  const current = list.find(i => day(i.attributes.finishDate) >= today);
+export function renamePlan(iterations, template, today = new Date().toISOString().slice(0, 10), numbers = sequence(iterations).numbers, selectedIds) {
+  const calendar = dated(iterations), lower = value => value.toLowerCase();
+  const list = selectedIds ? calendar.filter(i => selectedIds.has(i.id)) : calendar;
+  const current = calendar.find(i => day(i.attributes.finishDate) >= today);
+  const eligible = new Set(list.map(i => i.id));
   const rows = list.map(i => {
     const from = relativePath(i.path), name = sprintName(template, { startDate: day(i.attributes.startDate), finishDate: day(i.attributes.finishDate), number: numbers.get(i.id) });
     const to = placeName(template, name, folderOf(from));
@@ -212,16 +221,18 @@ export function renamePlan(iterations, template, today = new Date().toISOString(
       ? `El nombre no coincide con el patrón global para el inicio ${row.startDate} (semana ISO ${isoWeek(row.startDate)}) y el fin ${row.finishDate} (semana ISO ${isoWeek(row.finishDate)}). Propuesta: ${row.to}. Se conservan las fechas existentes.`
       : 'El nombre coincide con el patrón global y las fechas existentes.';
   }
-  for (const i of iterations.filter(i => !list.includes(i))) rows.push({
+  const untouched = iterations.filter(i => !eligible.has(i.id));
+  for (const i of untouched.filter(i => !selectedIds || selectedIds.has(i.id))) rows.push({
     id: i.id, kind: 'other', from: relativePath(i.path), to: relativePath(i.path), changed: false,
     startDate: day(i.attributes?.startDate), finishDate: day(i.attributes?.finishDate),
     explanation: 'Faltan fechas válidas: no se puede comprobar el patrón ni proponer un nombre. Revisa las fechas por separado; no se modificarán al renombrar.',
   });
-  const others = iterations.filter(i => !list.includes(i)).map(i => lower(relativePath(i.path)));
+  const others = new Set(untouched.map(i => lower(relativePath(i.path))));
   for (const row of rows) {
-    if (row.problem || !list.some(i => i.id === row.id)) continue;
-    if (rows.some(other => other !== row && lower(other.to) === lower(row.to))) row.problem = 'Dos iteraciones tendrían el mismo nombre.';
-    else if (others.includes(lower(row.to))) row.problem = 'Ya hay otra iteración con ese nombre.';
+    if (row.problem || !eligible.has(row.id)) continue;
+    if (selectedIds && row.changed && [...others].some(path => path.startsWith(`${lower(row.from)}\\`))) row.problem = 'Este cambio también movería subiteraciones que no están en el alcance seleccionado.';
+    else if (rows.some(other => other !== row && eligible.has(other.id) && lower(other.to) === lower(row.to))) row.problem = 'Dos iteraciones tendrían el mismo nombre.';
+    else if (others.has(lower(row.to))) row.problem = 'Ya hay otra iteración con ese nombre.';
   }
   const pending = rows.filter(r => r.changed), renames = [];
   while (pending.length) {
