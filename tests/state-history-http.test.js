@@ -14,7 +14,14 @@ test('state history HTTP: full catalog, guarded local transitions, review and de
   const workspace=createDemo();workspace.mode='azure';
   const rule={organization:workspace.config.organization,project:workspace.config.project,type:'Task',state:'Ready for Test',action:'include'};
   await store.save({...store.data,mode:'azure',config:workspace.config,azure:workspace,stateRules:[rule]});
-  const child=spawn(process.execPath,['server/index.js'],{env:{...process.env,NEO_TEAM_PORT:String(port),NEO_TEAM_DATA_DIR:directory},stdio:['ignore','pipe','pipe']});
+  const azureModule=JSON.stringify(new URL('../server/azure.js',import.meta.url).href);
+  const azureFixture=`import {AzureGateway} from ${azureModule};
+    AzureGateway.prototype.open=async()=>{};
+    AzureGateway.prototype.workItemWorkflow=async()=>({
+      states:${JSON.stringify(workspace.workItemStates.Task)},
+      transitions:{New:['Ready for Test'],'Ready for Test':['Closed'],Closed:[]},
+    });`;
+  const child=spawn(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(azureFixture),'server/index.js'],{env:{...process.env,NEO_TEAM_PORT:String(port),NEO_TEAM_DATA_DIR:directory},stdio:['ignore','pipe','pipe']});
   t.after(async()=>{if(child.exitCode===null){child.kill();await once(child,'exit');}await rm(directory,{recursive:true,force:true});});
   await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Server did not start')),10000);child.stdout.on('data',s=>{if(s.toString().includes('Neo Team:')){clearTimeout(timer);resolve();}});child.once('exit',code=>{clearTimeout(timer);reject(new Error(`Exit ${code}`));});});
   const base=`http://127.0.0.1:${port}`;
@@ -23,6 +30,9 @@ test('state history HTTP: full catalog, guarded local transitions, review and de
     const response=await fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json','X-Neo-CSRF':state.csrf},body:JSON.stringify({...input,version})});
     const data=await response.json();if(data.state)state=data.state;else if(data.csrf)state=data;return {status:response.status,data};
   };
+  assert.equal((await post('/api/complete-task',{id:1042})).status,200);
+  assert.deepEqual(state.workspace.stateChanges[1042],['Ready for Test','Closed']);
+  assert.equal(state.workspace.items.find(item=>item.id===1042).state,'New');
   for(const file of ['settings.js']) {const res=await fetch(base+'/'+file);assert.equal(res.status,200);assert.match(res.headers.get('Content-Type'),/javascript/);}
   assert.equal(state.importRules.length,12);
   assert.equal((await post('/api/import-rule',{...rule,action:'exclude'})).status,200);

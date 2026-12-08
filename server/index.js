@@ -16,7 +16,7 @@ import { randomBytes } from 'node:crypto';
 import { LocalStore } from './store.js';
 import { auditGroup } from './security.js';
 import { AzureGateway } from './azure.js';
-import { Planner, createLocalItem, createFromTicket, duplicateItem, addComment, addComments, discardComment, discardLocal, stageChanges, resolveConflict, planningWorkspace, stageCapacity, copyPreviousCapacity, discardCapacity, discardAllocation, chooseDownloadedCapacity, setPersonNote, resolveCapacityConflict, discardStateChanges, completeTask, setDescription, reviewTaskChoice, reviewCapacityChoice } from './planner.js';
+import { Planner, createLocalItem, createFromTicket, duplicateItem, addComment, addComments, discardComment, discardLocal, stageChanges, resolveConflict, planningWorkspace, stageCapacity, copyPreviousCapacity, discardCapacity, discardAllocation, chooseDownloadedCapacity, setPersonNote, resolveCapacityConflict, discardStateChanges, setDescription, reviewTaskChoice, reviewCapacityChoice } from './planner.js';
 import { configFrom } from './config.js';
 import { createDemo, upgradeDemoImportRules, applyDemoImportRules, demoFunctionalIssues, demoMyIteration, demoTestPlans, DEMO_STATES, DemoReviewer, DemoPullRequestGateway, DemoJiraClient, DEMO_JIRA_SETTINGS, DEMO_JIRA_ME, DEMO_PLANNING_FILTER, demoPlanningIssues } from './demo.js';
 import { JiraClient, accountOf, jiraSettingsFrom, jqlFrom, hasFfmpeg, listFiles, readText, sharedName, sharedOf, TOKEN_HELP, LIMITS as JIRA_LIMITS } from './jira.js';
@@ -1175,7 +1175,9 @@ const server = http.createServer(async (req, res) => {
         } else if (path === '/api/import-rule') {
           const data=structuredClone(store.data);setImportRule(data,input);await store.save(data);planner.review=null;
         } else if (path === '/api/complete-task') {
-          const data=structuredClone(store.data);completeTask(data[data.mode],input.id);
+          const data=structuredClone(store.data);
+          step('Preparando los estados para completar la tarea…');
+          await planner.stageCompletion(data[data.mode],input.id);
           await store.save(data);planner.review=null;
         } else if (path === '/api/stage') {
           const data = structuredClone(store.data), workspace = data[data.mode];

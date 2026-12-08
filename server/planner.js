@@ -1,6 +1,7 @@
 import { sourcesOf, sourceFor, planningItem, remoteFields } from './multi-project.js';
 import { randomUUID } from 'node:crypto';
 import { isExecutable, completedState, estimateFields, previousIteration } from '../dist/hierarchy.js';
+import { completionSteps } from './work-item-workflow.js';
 
 export const FIELD_LABELS = { title: 'Título', assignedTo: 'Responsable', iterationPath: 'Iteración', priority: 'Prioridad', originalEstimate: 'Original Estimate', remainingWork: 'Remaining Work', state: 'Estado' };
 export function identityKey(identity) {
@@ -489,16 +490,36 @@ export function planningWorkspace(workspace) {
   return {...workspace,projectAllocations,capacityPendingByIteration,pendingChanges:Object.keys(workspace.drafts ?? {}).length+capacityPending+(workspace.pendingComments?.length ?? 0),capacityPending,effectiveItems:effectiveItems(workspace),effectiveCapacities:capacities,capacityHours:Object.fromEntries(workspace.iterations.map(i=>[i.id,Object.fromEntries(workspace.members.map(m=>[m.id,workingCapacity(i,capacities[i.id],m.id,workspace.settings.workingDays)]))]))};
 }
 
-export function completeTask(workspace, id) {
-  const item = workspace && effectiveItems(workspace).find(i => i.id === id);
+function taskToComplete(workspace, id) {
+  const item = workspace?.items.find(i => i.id === id);
   if (!item || !isExecutable(item)) throw new Error('Solo se pueden marcar como completadas las tareas y bugs.');
-  if (!completedState(item,workspace)) throw new Error(`Azure no ha indicado un estado completado para «${item.type}». Elige un estado en el editor de la tarea.`);
-  stageChanges(workspace, id, { state: completedState(item,workspace) });
+  return { ...item, ...workspace.drafts[id] };
+}
+
+export function completeTask(workspace, id, workflow) {
+  const item = taskToComplete(workspace, id);
+  const target = workflow ? workflow.states.find(state => state.category === 'completed')?.name : completedState(item, workspace);
+  if (!target) throw new Error(`Azure no ha indicado un estado completado para «${item.type}». Elige un estado en el editor de la tarea.`);
+  const from = item.localOnly && !workspace.drafts[id]?.state ? workflow?.initialState ?? item.state : item.state;
+  const steps = completionSteps(from, target, workflow?.transitions, workflow?.states);
+  if (workflow) {
+    const source = workspace.sources ? sourceFor(workspace, item) : workspace;
+    source.workItemStates = { ...source.workItemStates, [item.type]: workflow.states };
+  }
+  for (const state of steps) stageChanges(workspace, id, { state });
 }
 
 export class Planner {
   constructor(store, azure) { this.store = store; this.azure = azure; this.review = null; }
   workspace() { return this.store.data[this.store.data.mode]; }
+  async stageCompletion(workspace, id) {
+    const item = taskToComplete(workspace, id);
+    if (workspace.mode === 'demo') return completeTask(workspace, id);
+    const { config } = sourceFor(workspace, item);
+    await this.azure.open(config);
+    const workflow = await this.azure.workItemWorkflow(config, item.type);
+    completeTask(workspace, id, workflow);
+  }
   async readItems(workspace,ids) {
     if (!workspace.sources) return this.azure.getItems(workspace.config,ids);
     const result=[];

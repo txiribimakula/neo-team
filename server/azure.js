@@ -76,7 +76,7 @@ export class AzureGateway {
       const { tools } = await client.listTools();
       // Every tool used by imports, reviews and writes, so a missing one is reported
       // on connecting rather than in the middle of a synchronization.
-      for (const name of ['work', 'wit_backlog', 'wit_work_item', 'wit_work_item_write', 'wit_query', 'neo_create_item', 'neo_team_members', 'neo_team_days_off', 'neo_team_capacity_write', 'neo_team_days_off_write', 'neo_work_item_states', 'neo_work_item_type_fields', 'neo_security_read', 'neo_security_login', 'neo_query_work_items', 'neo_work_item_types', 'neo_work_items_batch', 'neo_work_item_texts', 'neo_git_repositories', 'neo_pull_requests', 'neo_my_pull_requests', 'neo_pull_request', 'neo_pull_request_threads', 'neo_pull_request_comment_write', 'neo_pull_request_create_write', 'neo_pull_request_reply_write', 'neo_test_plans', 'neo_test_plan_points', 'neo_project_iterations', 'neo_iteration_create_write', 'neo_iteration_rename_write', 'neo_iteration_dates_write', 'neo_iteration_delete_write', 'neo_iteration_teams']) {
+      for (const name of ['work', 'wit_backlog', 'wit_work_item', 'wit_work_item_write', 'wit_query', 'neo_create_item', 'neo_team_members', 'neo_team_days_off', 'neo_team_capacity_write', 'neo_team_days_off_write', 'neo_work_item_states', 'neo_work_item_workflow', 'neo_work_item_type_fields', 'neo_security_read', 'neo_security_login', 'neo_query_work_items', 'neo_work_item_types', 'neo_work_items_batch', 'neo_work_item_texts', 'neo_git_repositories', 'neo_pull_requests', 'neo_my_pull_requests', 'neo_pull_request', 'neo_pull_request_threads', 'neo_pull_request_comment_write', 'neo_pull_request_create_write', 'neo_pull_request_reply_write', 'neo_test_plans', 'neo_test_plan_points', 'neo_project_iterations', 'neo_iteration_create_write', 'neo_iteration_rename_write', 'neo_iteration_dates_write', 'neo_iteration_delete_write', 'neo_iteration_teams']) {
         if (!tools.some(t => t.name === name)) throw new Error(`El MCP no ofrece ${name}`);
       }
       if (this.openingClient !== client) throw new Error('Conexión cancelada.');
@@ -237,6 +237,14 @@ export class AzureGateway {
     const states = await this.call('neo_work_item_states', { project: config.project, type });
     if (!Array.isArray(states)) throw new Error(`No se pudieron consultar los estados de «${type}».`);
     return workflowStates(states);
+  }
+  async workItemWorkflow(config, type) {
+    const workflow = await this.call('neo_work_item_workflow', { project: config.project, type });
+    if (!Array.isArray(workflow?.states) || !workflow.transitions || typeof workflow.transitions !== 'object' ||
+        Object.values(workflow.transitions).some(destinations => !Array.isArray(destinations))) {
+      throw new Error(`No se pudo consultar el flujo de estados de «${type}».`);
+    }
+    return { states: workflowStates(workflow.states), transitions: workflow.transitions, initialState: workflow.initialState };
   }
   async capacity(config, iterationId) {
     const context = { project: config.project, team: config.team };

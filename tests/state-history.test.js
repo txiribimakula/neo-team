@@ -7,6 +7,7 @@ import {createDemo} from '../server/demo.js';
 import {LocalStore} from '../server/store.js';
 import {Planner,completeTask,stageChanges,createLocalItem,discardLocal,discardStateChanges,resolveConflict} from '../server/planner.js';
 import {refreshSection} from '../server/refresh.js';
+import {workflowTransitions,completionSteps} from '../server/work-item-workflow.js';
 
 async function fixture(t) {
   const directory=await mkdtemp(join(tmpdir(),'neo-closing-'));
@@ -39,6 +40,38 @@ test('local state changes retain every transition, including repeated states and
   assert.equal(ws.stateChanges[1042],undefined);assert.equal(ws.drafts[1042],undefined);
   assert.throws(()=>stageChanges(ws,1042,{state:'Unknown'}));
   assert.throws(()=>stageChanges(ws,1001,{state:'Closed'}));
+});
+
+test('completion chooses the shortest allowed route, including Azure rules that block a direct transition',()=>{
+  const states=createDemo().workItemStates.Task;
+  const definition={New:[{to:'Closed'},{to:'Ready for Test'},{to:'Active'},{to:'Removed'}], 'Ready for Test':[{to:'Closed'}], Active:[{to:'Resolved'}], Resolved:[{to:'Closed'}], Removed:[{to:'Closed'}]};
+  const rule={conditions:[{conditionType:'$whenWas',field:'System.State',value:'New'}],actions:[{actionType:'$disallowValue',targetField:'System.State',value:'Closed'}]};
+  assert.deepEqual(completionSteps('New','Closed',workflowTransitions(states,definition),states),['Closed']);
+  const allowed=workflowTransitions(states,definition,[rule]);
+  assert.deepEqual(completionSteps('New','Closed',allowed,states),['Ready for Test','Closed']);
+  assert.deepEqual(completionSteps('Ready for Test','Closed',allowed,states),['Closed']);
+  assert.deepEqual(completionSteps('Closed','Closed',allowed,states),[]);
+  assert.throws(()=>completionSteps('New','Closed',{New:['Removed'],Removed:['Closed']},states),/no ofrece una ruta/);
+});
+
+test('completing a task stages the workflow from its last local state and syncs each step with Azure',async t=>{
+  const f=await fixture(t),data=structuredClone(f.store.data),workspace=data.azure;
+  discardStateChanges(workspace,1042);
+  stageChanges(workspace,1042,{state:'Active'});
+  const states=workspace.workItemStates.Task;
+  f.azure.workItemWorkflow=async(config,type)=>{
+    assert.equal(config.project,workspace.config.project);
+    assert.equal(type,'Task');
+    return {states,transitions:{New:['Active'],Active:['Ready for Test'],'Ready for Test':['Closed'],Closed:[]}};
+  };
+  await f.planner.stageCompletion(workspace,1042);
+  assert.deepEqual(workspace.stateChanges[1042],['Active','Ready for Test','Closed']);
+  assert.equal(f.calls.length,0);
+  await f.store.save(data);
+  const review=await f.planner.prepareReview();
+  assert.deepEqual(review.plans[0].stateSteps,['Active','Ready for Test','Closed']);
+  assert.deepEqual((await f.planner.sync(review.token)).failures,[]);
+  assert.deepEqual(f.calls.map(({ rev,fields })=>[rev,fields.state]),[[1,'Active'],[2,'Ready for Test'],[3,'Closed']]);
 });
 
 test('state history applies ordered states with the latest revision and other edits only once',async t=>{

@@ -20,6 +20,7 @@ import { wrapExternalToolResponse } from '@azure-devops/mcp/dist/shared/content-
 import { readIterationTree, iterationSegments as segmentsOf, renameDatedIteration, applyMissingIterationDates } from './iteration-tree.js';
 import { datesProblem } from '../dist/sprint-name.js';
 import { configurePipelineTools } from './mcp-pipelines.js';
+import { workflowTransitions } from './work-item-workflow.js';
 
 const [organization, authentication = 'interactive', tenant] = process.argv.slice(2);
 if (!/^[a-zA-Z0-9][a-zA-Z0-9-]{0,99}$/.test(organization ?? '')) throw new Error('Organización inválida');
@@ -122,6 +123,33 @@ server.tool('neo_work_item_states', 'Read workflow state categories for a work i
 }, async ({ project, type }) => {
   const api = await (await connectionProvider()).getWorkItemTrackingApi();
   return { content: [{ type: 'text', text: JSON.stringify(await api.getWorkItemTypeStates(project, type)) }] };
+});
+
+server.tool('neo_work_item_workflow', 'Read the states and transitions used to plan a work item state change.', {
+  project: z.string().min(1), type: z.string().min(1),
+}, async ({ project, type }) => {
+  const connection = await connectionProvider();
+  const api = await connection.getWorkItemTrackingApi();
+  const [definition, states] = await Promise.all([api.getWorkItemType(project, type), api.getWorkItemTypeStates(project, type)]);
+  let rules = [];
+  if (definition.referenceName) {
+    try {
+      const core = await connection.getCoreApi();
+      const processId = (await core.getProject(project, true)).capabilities?.processTemplate?.templateTypeId;
+      if (processId) {
+        const processes = await connection.getWorkItemTrackingProcessApi();
+        rules = await processes.getProcessWorkItemTypeRules(processId, definition.referenceName);
+      }
+    } catch (error) {
+      // Some accounts can read work items and their type but lack access to process rules.
+      if (![401, 403, 404].includes(error.statusCode)) throw error;
+    }
+  }
+  const initial = definition.transitions?.[''] ?? [];
+  return { content: [{ type: 'text', text: JSON.stringify({
+    states, transitions: workflowTransitions(states, definition.transitions, rules),
+    initialState: initial.length === 1 ? initial[0].to : undefined,
+  }) }] };
 });
 
 // Every field of a type with its data type, so maintenance can filter by any of them.

@@ -1166,7 +1166,6 @@ async function decidePrevious(id, decision, path) {
   const ws=state.workspace, item=ws.effectiveItems.find(i=>i.id===id), base=ws.items.find(i=>i.id===id), iteration=selected();
   if (!item || !base || !iteration) throw new Error('La tarea ya no está disponible.');
   if (decision==='complete') {
-    if (!completedState(item,ws)) { await editTask(id); return; }
     await request('/api/complete-task',{id});
   }
   else await request('/api/stage',{edits:[{id,...(decision==='undo' ? {discardStates:true} : {}),changes:decision==='carry' ? {iterationPath:iteration.path} : decision==='move' ? {iterationPath:path} : decision==='backlog' ? {iterationPath:ws.settings.backlogIteration.path} : {iterationPath:base.iterationPath}}]});
