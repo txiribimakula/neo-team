@@ -6,6 +6,20 @@ export const completedState = (item, workspace) => {
   return scope?.workItemStates?.[item.type]?.find(s=>s.category==='completed')?.name ?? scope?.completedStates?.[item.type];
 };
 export const isCompleted = (item, workspace) => !!completedState(item,workspace) && item.state === completedState(item,workspace);
+export const isUndatedIteration = ({ attributes }) => !attributes?.startDate && !attributes?.finishDate;
+export function isBacklogPath(workspace, item, path = item.iterationPath) {
+  if (!path) return false;
+  if (path === workspace.settings.backlogIteration.path) return true;
+  const source = workspace.sources ? workspace.sources.find(s => s.id === item.sourceId) : workspace;
+  if (!source) return false;
+  return path === source.config?.project || path === source.settings.backlogIteration.path
+    || !source.iterations.some(i => i.path === path) && !!source.projectIterations?.some(i => i.path === path && isUndatedIteration(i));
+}
+export function backlogDestination(workspace, item) {
+  const parent = item.parent && workspace.items.find(i => i.id === item.parent && i.sourceId === item.sourceId);
+  const path = parent && (workspace.drafts?.[parent.id]?.iterationPath ?? parent.iterationPath);
+  return path && isBacklogPath(workspace, item, path) ? path : workspace.settings.backlogIteration.path;
+}
 // The hour fields a task can be edited with, named as in Azure DevOps. Types read
 // from Azure say which fields they have; otherwise the usual Task/Bug fields apply.
 export function estimateFields(workspace, item) {

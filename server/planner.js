@@ -1,6 +1,6 @@
 import { sourcesOf, sourceFor, planningItem, remoteFields } from './multi-project.js';
 import { randomUUID } from 'node:crypto';
-import { isExecutable, completedState, estimateFields, previousIteration } from '../dist/hierarchy.js';
+import { isExecutable, completedState, estimateFields, previousIteration, backlogDestination, isBacklogPath } from '../dist/hierarchy.js';
 import { completionSteps } from './work-item-workflow.js';
 
 export const FIELD_LABELS = { title: 'Título', assignedTo: 'Responsable', iterationPath: 'Iteración', priority: 'Prioridad', originalEstimate: 'Original Estimate', remainingWork: 'Remaining Work', state: 'Estado' };
@@ -40,7 +40,11 @@ export function createLocalItem(workspace, input, { duplicate = false } = {}) {
   const id=Math.min(0,...workspace.items.map(i=>i.id),workspace.nextLocalId || 0)-1;
   const origin=workspace.sources ? (parent ? sourceFor(workspace,parent) : workspace.sources.find(s=>s.id===input.sourceId)) : null;
   if(workspace.sources && !origin) throw new Error('Elige el proyecto del nuevo elemento.');
-  const item={...(origin ? {sourceId:origin.id,project:origin.config.project} : {}),id,rev:0,localOnly:true,title:input.title.trim(),type:input.type,parent:parent?.id || null,state:'New',assignedTo:'',iterationPath:workspace.settings.backlogIteration.path,areaPath:parent?.areaPath || origin?.settings.defaultValue || origin?.config.project || workspace.settings.defaultValue || workspace.settings.areaPaths?.[0]?.value || workspace.config.project,remainingWork:null,priority:2,points:null,tags:[],canEstimateHours:['Task','Bug'].includes(input.type),canPrioritize:true,...(duplicate ? {areaPath:input.areaPath ?? parent?.areaPath,tags:[...(input.tags ?? [])],...(input.copyFrom ? {copyFrom:input.copyFrom} : {})} : {})};
+  const iterationPath = duplicate && input.iterationPath
+    ? input.iterationPath
+    : backlogDestination(workspace, { parent: parent?.id, sourceId: origin?.id });
+  const areaPath = parent?.areaPath || origin?.settings.defaultValue || origin?.config.project || workspace.settings.defaultValue || workspace.settings.areaPaths?.[0]?.value || workspace.config.project;
+  const item={...(origin ? {sourceId:origin.id,project:origin.config.project} : {}),id,rev:0,localOnly:true,title:input.title.trim(),type:input.type,parent:parent?.id || null,state:'New',assignedTo:'',iterationPath,areaPath,remainingWork:null,priority:2,points:null,tags:[],canEstimateHours:['Task','Bug'].includes(input.type),canPrioritize:true,...(duplicate ? {areaPath:input.areaPath ?? parent?.areaPath,tags:[...(input.tags ?? [])],...(input.copyFrom ? {copyFrom:input.copyFrom} : {})} : {})};
   workspace.items.push(item);workspace.nextLocalId=id;
   stageChanges(workspace,id,{title:item.title,...(input.assignedTo ? {assignedTo:input.assignedTo} : {}),...(input.iterationPath ? {iterationPath:input.iterationPath} : {}),...(input.remainingWork!==undefined ? {remainingWork:input.remainingWork} : {})});
   return id;
@@ -163,7 +167,7 @@ export function stageChanges(workspace, id, changes) {
     if (workspace.sources && field === 'assignedTo' && value && !sourceFor(workspace,item).members.some(m=>identityKey(m)===value)) throw new Error('La persona debe pertenecer al equipo del proyecto de la tarea.');
     if (workspace.sources && field === 'iterationPath') remoteFields(workspace,item,{iterationPath:value});
     if (field === 'assignedTo' && (typeof value !== 'string' || (value !== '' && !workspace.members.some(m => identityKey(m) === value) && value !== item.assignedTo))) throw new Error('Elige una persona del equipo.');
-    if (field === 'iterationPath' && ![workspace.settings.backlogIteration.path, ...workspace.iterations.map(i => i.path), item.iterationPath].includes(value)) throw new Error('Elige una iteración del equipo.');
+    if (field === 'iterationPath' && (typeof value !== 'string' || value !== item.iterationPath && !workspace.iterations.some(i => i.path === value) && !isBacklogPath(workspace,item,value))) throw new Error('Elige una iteración del equipo.');
     if (field === 'priority' && (!item.canPrioritize || !Number.isInteger(value) || value < 1 || value > 4)) throw new Error('La prioridad debe estar entre 1 y 4.');
     if (field === 'originalEstimate' && (!estimateFields(workspace,item).originalEstimate || typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100000)) throw new Error('Indica un número de horas válido para la estimación original.');
     if (field === 'remainingWork' && (!estimateFields(workspace,item).remainingWork || typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 100000)) throw new Error('Indica un número de horas válido.');

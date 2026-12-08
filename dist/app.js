@@ -13,7 +13,7 @@ import { matchesQuery, compileQuery } from './search.js';
 import { planningJiraView, parentOptions, PLANNING_JIRA_TABS } from './planning-jira.js';
 import { timelineView, timelineGroups, timelineStories, withFilter, newTimeline, editableRanges, storeRanges, resetRanges, addDay, zoomStep, DAY_WIDTH } from './timeline.js';
 import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, relativePath, globalNumbers, iterationRange, calendarTemplate, datesProblem, isoWeek, isoWeekYear, hasWeekTokens, iterationWeeks, diffIterationName } from './sprint-name.js';
-import { hierarchy, ancestors, filterHierarchy, isExecutable, typeRank, hasPlanningCapacity, estimateFields, previousIteration, currentIteration, hasEnded, completedState, isCompleted, markSnapshot, localDay } from './hierarchy.js';
+import { hierarchy, ancestors, filterHierarchy, isExecutable, typeRank, hasPlanningCapacity, estimateFields, previousIteration, currentIteration, hasEnded, completedState, isCompleted, markSnapshot, localDay, backlogDestination, isBacklogPath } from './hierarchy.js';
 const localFolderOf = el => localFolder(state, el.dataset.project, el.dataset.repository);
 const $ = (selector, parent = document) => parent.querySelector(selector);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -122,7 +122,7 @@ function setState(next) {
 function createItem(parentId) {
   const ws=state.workspace,parent=ws.effectiveItems.find(i=>i.id===parentId);
   const type=parent ? ({Epic:'Feature',Feature:'User Story','User Story':'Task','Product Backlog Item':'Task',Requirement:'Task'})[parent.type] || 'Task' : 'Epic';
-  showModal('Crear elemento','Se guardará en local hasta revisar y sincronizar.',`<form id="create-form">${ws.sources && !parent ? `<label class="form-field">Proyecto<select name="sourceId" required>${ws.sources.map(s=>`<option value="${escape(s.id)}">${escape(s.config.project)}</option>`).join('')}</select></label>` : ''}<label class="form-field">Tipo<select name="type" id="create-type">${['Epic','Feature','User Story','Task','Bug'].map(t=>`<option ${t===type ? 'selected' : ''}>${t}</option>`).join('')}</select></label><label class="form-field">Título<input name="title" required maxlength="255" autofocus></label><label class="form-field">Padre<select name="parent" id="create-parent"></select></label><label class="form-field">Responsable<select name="assignedTo"><option value="">Sin asignar</option>${ws.members.map(m=>`<option value="${escape(key(m))}" >${escape(m.displayName)}</option>`).join('')}</select></label><label class="form-field">Iteración<select name="iterationPath">${[{path:ws.settings.backlogIteration.path,name:'Backlog'},...planningIterations()].map(i=>`<option value="${escape(i.path)}" ${tab==='planning' && i.id===selectedIteration ? 'selected' : ''}>${escape(i.name)}</option>`).join('')}</select></label><label class="form-field" id="create-hours">Horas pendientes<input name="remainingWork" type="number" min="0" max="100000" step="0.25" placeholder="Sin estimar"></label></form>`,'<button class="button" data-action="close">Cancelar</button><button class="button primary" form="create-form" type="submit">Crear en local</button>');
+  showModal('Crear elemento','Se guardará en local hasta revisar y sincronizar.',`<form id="create-form">${ws.sources && !parent ? `<label class="form-field">Proyecto<select name="sourceId" required>${ws.sources.map(s=>`<option value="${escape(s.id)}">${escape(s.config.project)}</option>`).join('')}</select></label>` : ''}<label class="form-field">Tipo<select name="type" id="create-type">${['Epic','Feature','User Story','Task','Bug'].map(t=>`<option ${t===type ? 'selected' : ''}>${t}</option>`).join('')}</select></label><label class="form-field">Título<input name="title" required maxlength="255" autofocus></label><label class="form-field">Padre<select name="parent" id="create-parent"></select></label><label class="form-field">Responsable<select name="assignedTo"><option value="">Sin asignar</option>${ws.members.map(m=>`<option value="${escape(key(m))}" >${escape(m.displayName)}</option>`).join('')}</select></label><label class="form-field">Iteración<select name="iterationPath">${[{path:'',name:'Backlog de la rama'},...planningIterations()].map(i=>`<option value="${escape(i.path)}" ${tab==='planning' && i.id===selectedIteration && !(parent && isBacklogPath(ws,parent)) ? 'selected' : ''}>${escape(i.name)}</option>`).join('')}</select></label><label class="form-field" id="create-hours">Horas pendientes<input name="remainingWork" type="number" min="0" max="100000" step="0.25" placeholder="Sin estimar"></label></form>`,'<button class="button" data-action="close">Cancelar</button><button class="button primary" form="create-form" type="submit">Crear en local</button>');
   restrictAssignees($('#create-form [name="assignedTo"]'));
   updateCreationParents(parentId);
 }
@@ -1076,7 +1076,7 @@ function previousTasks(iteration=selected()) {
   const base=new Map(ws.items.map(i=>[i.id,i]));
   const tasks=ws.effectiveItems.filter(i=>isExecutable(i) && (i.iterationPath===previous.path || base.get(i.id)?.iterationPath===previous.path)).map(item=>{
     // With several projects, each one closes a type with its own state.
-    const status=isCompleted(item,ws) ? 'completed' : item.iterationPath===iteration.path ? 'moved' : item.iterationPath===ws.settings.backlogIteration.path ? 'backlog' : item.iterationPath!==previous.path ? 'elsewhere' : 'open';
+    const status=isCompleted(item,ws) ? 'completed' : item.iterationPath===iteration.path ? 'moved' : isBacklogPath(ws,item) ? 'backlog' : item.iterationPath!==previous.path ? 'elsewhere' : 'open';
     return {item,base:base.get(item.id),status};
   });
   return {previous,tasks:tasks.sort((a,b)=>previousOrder[a.status]-previousOrder[b.status] || (a.item.priority ?? 5)-(b.item.priority ?? 5) || a.item.id-b.item.id)};
@@ -1168,7 +1168,7 @@ async function decidePrevious(id, decision, path) {
   if (decision==='complete') {
     await request('/api/complete-task',{id});
   }
-  else await request('/api/stage',{edits:[{id,...(decision==='undo' ? {discardStates:true} : {}),changes:decision==='carry' ? {iterationPath:iteration.path} : decision==='move' ? {iterationPath:path} : decision==='backlog' ? {iterationPath:ws.settings.backlogIteration.path} : {iterationPath:base.iterationPath}}]});
+  else await request('/api/stage',{edits:[{id,...(decision==='undo' ? {discardStates:true} : {}),changes:decision==='carry' ? {iterationPath:iteration.path} : decision==='move' ? {iterationPath:path} : decision==='backlog' ? {iterationPath:backlogDestination(ws,item)} : {iterationPath:base.iterationPath}}]});
   // Deciding brings the next task left to decide; undoing keeps the same one.
   if (decision!=='undo' && previousShown===id) { previousShown=nextUndecided(previousSequence(iteration).tasks,id); previousSlide='next'; }
   review=null;render();
@@ -1721,7 +1721,9 @@ async function editTask(id, refreshStates = false) {
   const history=ws.stateChanges?.[id] ?? (ws.drafts[id]?.state ? [ws.drafts[id].state] : []);
   const stateField=isExecutable(item) ? `<label class="form-field">Estado<select name="state">${[...new Set([item.state,...(states ?? []).map(s=>s.name)])].map(name=>`<option value="${escape(name)}" ${name===item.state ? 'selected' : ''}>${escape(name)}</option>`).join('')}</select><small>Cada estado que guardes se enviará en orden al sincronizar.</small></label><button type="button" class="link-button" data-action="refresh-task-states" data-task="${id}">Actualizar estados</button>${history.length ? `<p class="notice"><strong>Estados pendientes:</strong> ${[ws.items.find(i=>i.id===id).state,...history].map(escape).join(' → ')}</p>` : ''}` : '';
   const paths = [{ path:ws.settings.backlogIteration.path, name:'Backlog' },...planningIterations()];
-  if (!paths.some(i=>i.path === item.iterationPath)) paths.push({ path:item.iterationPath, name:iterationName(item.iterationPath) });
+  for (const path of [backlogDestination(ws,item), item.iterationPath]) {
+    if (!paths.some(i=>i.path === path)) paths.push({ path, name:iterationName(path) });
+  }
   showModal(`#${id} · ${item.type}`, item.title, `${azureLink(item) ? `<p class="azure-open">${azureLink(item,'Abrir en Azure DevOps ↗')}</p>` : ''}<form id="task-form" data-task="${id}">${stateField}<label class="form-field">Título<input name="title" required maxlength="255" value="${escape(item.title)}"></label><label class="form-field">Responsable<select name="assignedTo"><option value="">Sin asignar</option>${ws.members.map(m=>`<option value="${escape(key(m))}" ${key(m) === item.assignedTo ? 'selected' : ''}>${escape(m.displayName)}</option>`).join('')}${item.assignedTo && !ws.members.some(m=>key(m) === item.assignedTo) ? `<option value="${escape(item.assignedTo)}" selected>${escape(item.assigneeName || item.assignedTo)} (fuera del equipo)</option>` : ''}</select></label><label class="form-field">Iteración<select name="iterationPath">${paths.map(i=>`<option value="${escape(i.path)}" ${item.iterationPath === i.path ? 'selected' : ''}>${escape(i.name)}</option>`).join('')}</select></label><div class="grid2">${item.canPrioritize ? `<label class="form-field">Prioridad<select name="priority">${[1,2,3,4].map(p=>`<option value="${p}" ${item.priority === p ? 'selected' : ''}>P${p} · ${['Crítica','Alta','Media','Baja'][p-1]}</option>`).join('')}</select></label>` : ''}${item.canEstimateHours ? `<label class="form-field">Horas pendientes<input name="remainingWork" type="number" min="0" max="100000" step="0.25" value="${item.remainingWork ?? ''}" placeholder="Sin estimar"><small>Se guardan como trabajo restante.</small></label>` : `<div class="form-field">Estimación<span class="text-muted">${item.points !== null ? `${number(item.points)} puntos` : 'Sin estimar'} · consulta</span></div>`}</div><div class="notice">${ws.mode === 'demo' ? 'Datos de ejemplo. Puedes probar los cambios sin afectar a Azure DevOps.' : 'Este cambio se guarda en local. Se enviará cuando revises y confirmes la sincronización.'}</div></form>`, `${item.modified ? `<button class="button danger" data-action="discard-one" data-task="${id}">Deshacer cambios</button>` : '<button class="button" data-action="close">Cancelar</button>'}<button class="button primary" type="submit" form="task-form">Guardar en local</button>`);
   restrictAssignees($('#task-form [name="assignedTo"]'),item.assignedTo);
 }
@@ -3227,8 +3229,10 @@ document.addEventListener('drop',async event => {
   try {
     // A task that was not in the iteration goes back exactly as it was imported,
     // so dragging it out and back leaves nothing pending.
-    const base=state.workspace.items.find(i=>i.id===id), restore=base && base.iterationPath!==iteration.path;
-    await stage(id,target !== 'backlog' ? {assignedTo:target,iterationPath:iteration.path} : restore ? {iterationPath:base.iterationPath,assignedTo:base.assignedTo || ''} : {iterationPath:state.workspace.settings.backlogIteration.path});
+    const base=state.workspace.items.find(i=>i.id===id);
+    if (!base) return;
+    const restore=base.iterationPath!==iteration.path;
+    await stage(id,target !== 'backlog' ? {assignedTo:target,iterationPath:iteration.path} : restore ? {iterationPath:base.iterationPath,assignedTo:base.assignedTo || ''} : {iterationPath:backlogDestination(state.workspace,base)});
     const warning=target!=='backlog' && capacityWarning(target,iteration);
     toast(warning ? `Asignada en local. ${warning}` : restore && !state.workspace.drafts[id] ? 'Devuelta al backlog sin cambios.' : 'Planificación guardada en local.', warning ? 'warning' : 'info');
   } catch(error){toast(error.message,'error');}

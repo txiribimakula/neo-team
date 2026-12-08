@@ -4,7 +4,7 @@
 // Every change is a local draft, reviewed and discarded like any other.
 import { planningWorkspace, stageChanges, stageCapacity, createLocalItem, identityKey, FIELD_LABELS } from './planner.js';
 import { availableImportRules } from './import-query.js';
-import { isExecutable, previousIteration } from '../dist/hierarchy.js';
+import { isExecutable, previousIteration, isBacklogPath } from '../dist/hierarchy.js';
 
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 export const ASSISTANT_LIMITS = { prompt: 2000, history: 4, reply: 4000, results: 200 };
@@ -165,7 +165,8 @@ const TABS = {
         const byId = new Map(ws.effectiveItems.map(i => [i.id, i]));
         const parents = item => { const list = []; for (let p = byId.get(item.parent); p && list.length < 5; p = byId.get(p.parent)) list.push(p); return list; };
         const later = new Set(ws.iterations.filter(i => !i.past && day(i.attributes?.startDate) > day(iteration.attributes?.startDate)).map(i => i.path));
-        const inScope = { iteration: i => i.iterationPath === iteration.path, previous: i => !!previous && i.iterationPath === previous.path, backlog: i => i.iterationPath === ws.settings.backlogIteration.path, available: i => i.iterationPath === ws.settings.backlogIteration.path || later.has(i.iterationPath), any: () => true }[where];
+        const inBacklog = i => isBacklogPath(ws,i);
+        const inScope = { iteration: i => i.iterationPath === iteration.path, previous: i => !!previous && i.iterationPath === previous.path, backlog: inBacklog, available: i => inBacklog(i) || later.has(i.iterationPath), any: () => true }[where];
         const owner = assignedTo === undefined ? null : assignedTo === '' ? '' : memberOf(ws, assignedTo);
         if (owner === null && assignedTo !== undefined) return { error: 'No es una persona del equipo.' };
         const words = plain(text).split(/\s+/).filter(Boolean);
@@ -202,7 +203,7 @@ const TABS = {
       })),
     }, {
       name: 'neo_create_tasks',
-      description: 'Create new tasks or bugs in the local draft, each under a story (its id, from neo_search_tasks with kind "parents"). iterationPath: the path of an iteration or the backlog path; the backlog if omitted. assignedTo: a person key or name. Created in Azure DevOps when the person synchronizes.',
+      description: 'Create new tasks or bugs in the local draft, each under a story (its id, from neo_search_tasks with kind "parents"). iterationPath: an iteration or backlog path. If omitted, use the parent’s backlog when available or the team default. assignedTo: a person key or name. Created in Azure DevOps when the person synchronizes.',
       parameters: { type: 'object', additionalProperties: false, required: ['items'], properties: { items: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', additionalProperties: false, required: ['type', 'title', 'parent'], properties: {
         type: { type: 'string', enum: ['Task', 'Bug'] }, title: { type: 'string', minLength: 1, maxLength: 255 }, parent: { type: 'integer' },
         assignedTo: { type: 'string' }, iterationPath: { type: 'string' }, remainingWork: { type: 'number', minimum: 0 }, priority: { type: 'integer', minimum: 1, maximum: 4 },

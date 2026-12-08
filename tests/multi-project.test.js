@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mergeProjects,sourceFor,remoteFields,planningItem} from '../server/multi-project.js';
-import {Planner,projectCapacityPlans,stageCapacity,stageChanges,planningWorkspace,createLocalItem,discardLocal,discardAllocation,allocationPending} from '../server/planner.js';
+import {Planner,projectCapacityPlans,stageCapacity,stageChanges,planningWorkspace,createLocalItem,duplicateItem,discardLocal,discardAllocation,allocationPending} from '../server/planner.js';
 const member={id:'ana',displayName:'Ana',uniqueName:'ana@example.test'};
 function project(name,id,hours=0) {
   return {mode:'azure',config:{organization:'org',project:name,team:name+' team'},settings:{backlogIteration:{path:name},workingDays:[1,2,3,4,5]},members:[member],iterations:[{id:'iteration-'+name,name:'Sprint '+name,path:name+'\\Sprint',attributes:{startDate:'2026-09-14T00:00:00Z',finishDate:'2026-09-18T00:00:00Z'}}],capacities:{['iteration-'+name]:{daysOff:[],teamMembers:[{teamMember:member,activities:[{name:'Development',capacityPerDay:8}],daysOff:[]}]}},items:[{id,rev:1,type:'Task',title:'Task '+name,state:'Active',assignedTo:member.uniqueName,iterationPath:hours ? name+'\\Sprint' : name,remainingWork:hours,canEstimateHours:true,areaPath:name}],drafts:{},conflicts:{},warnings:[],completedStates:{Task:'Closed'},participants:{}};
@@ -27,6 +27,29 @@ test('refresh retains the global budget and project origins',()=>{
  assert.deepEqual(ws.items.map(i=>i.id).sort(),[1,2]);assert.equal(ws.members.length,1);
  assert.equal(planningWorkspace(ws).capacityHours[ws.iterations[0].id].ana,35);
  assert.equal(ws.sources.find(s=>s.config.project==='A').capacities['iteration-A'].teamMembers[0].activities[0].capacityPerDay,8);
+});
+test('creation and duplication synchronize to the correct secondary backlog and project',async()=>{
+ const a=project('A',1), b=project('B',2), path='B\\Product', otherPath='B\\Ideas';
+ a.projectIterations=[{path:'A\\Ideas',attributes:{}}];
+ b.projectIterations=[{path,attributes:{}},{path:otherPath,attributes:{}}];
+ Object.assign(b.items[0],{parent:20,iterationPath:otherPath,tags:[]});
+ b.items.push({id:20,type:'User Story',iterationPath:path,areaPath:'B\\Team',contextOnly:true});
+ const ws=mergeProjects(a,b), store=storeFor(ws), calls=[];
+ const planner=new Planner(store,{
+  open:async()=>{},
+  getItems:async()=>[],
+  itemTexts:async()=>({}),
+  create:async(config,item,validate)=>{
+   if (!validate) calls.push([config.project,item.iterationPath,item.parent,item.areaPath]);
+   return {...item,id:100+calls.length,rev:1,localOnly:false};
+  },
+ });
+ createLocalItem(ws,{type:'Task',title:'Nueva',parent:20});
+ duplicateItem(ws,2);
+ assert.throws(()=>stageChanges(ws,2,{iterationPath:'A\\Ideas'}),/iteración del equipo/);
+ const result=await planner.sync((await planner.prepareReview()).token);
+ assert.deepEqual(result.failures,[]);
+ assert.deepEqual(calls,[['B',path,20,'B\\Team'],['B',otherPath,20,'B']]);
 });
 test('prevents ID collisions across organizations, ambiguous team capacity and incompatible calendars',()=>{
  const a=project('A',1), b=project('B',2);

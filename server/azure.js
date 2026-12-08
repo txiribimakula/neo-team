@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { fileURLToPath } from 'node:url';
 import { normalizeItem, descriptionHtml } from './planner.js';
-import { isExecutable, localDay } from '../dist/hierarchy.js';
+import { isExecutable, isUndatedIteration, localDay } from '../dist/hierarchy.js';
 import { activityReader, describeCall, seconds } from './activity.js';
 import { MAINTENANCE_FIELDS, MAINTENANCE_LIMIT, maintenanceFields, maintenanceIssue, maintenanceWiql } from './maintenance.js';
 import { MY_ITERATION_FIELDS, MY_ITERATION_LIMIT, boardItem, currentIteration, myIterationBoard, myIterationWiql, parentsWiql } from './my-iteration.js';
@@ -343,7 +343,13 @@ export class AzureGateway {
     const iterations=rawIterations.filter(i=>i===latest || !isPastIteration(i,today)).map(i=>({...normalizeIteration(i,config.project,'una iteración del equipo'),...(i===latest ? {past:true} : {})}));
     if(section==='iterations') return {...snapshot,iterations,projectIterations};
     const added=section==='tasks' ? iterations.filter(i=>!i.past && !snapshot.iterations.some(known=>known.id===i.id)) : [];
-    const querySettings={...settings,importIterationPaths:iterations.map(i=>i.path)};
+    // Azure can store backlog work directly on the project root or in undated nodes.
+    // Import those paths without adding the nodes to the team's planning calendar.
+    const importBacklogPaths = [
+      config.project,
+      ...projectIterations.filter(isUndatedIteration).map(i => i.path),
+    ];
+    const querySettings={...settings,importBacklogPaths,importIterationPaths:iterations.map(i=>i.path)};
     if(!snapshot) report('members', 'Obteniendo los integrantes del equipo…', { iterations: iterations.length, iterationsExcluded: rawIterations.length - iterations.length });
     const members = snapshot ? snapshot.members : await this.call('neo_team_members', context);
     if (!Array.isArray(members)) throw new Error('Azure DevOps no devolvió una lista válida de integrantes del equipo.');

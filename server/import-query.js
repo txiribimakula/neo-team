@@ -22,7 +22,12 @@ export function importWiql(config,settings,pastPaths,type,states,after=0,ids=nul
   if(ids) clauses.push(`[System.Id] IN (${ids.join(',')})`);
   else {
     if(settings.areaPaths?.length) clauses.push(`(${settings.areaPaths.map(a=>`[System.AreaPath] ${a.includeChildren ? 'UNDER' : '='} ${wiqlQuote(a.value)}`).join(' OR ')})`);
-    clauses.push(`([System.IterationPath] = ${wiqlQuote(settings.backlogIteration.path)}${(settings.importIterationPaths ?? []).map(path=>` OR [System.IterationPath] UNDER ${wiqlQuote(path)}`).join('')})`);
+    const backlogPaths = new Set([settings.backlogIteration.path, ...(settings.importBacklogPaths ?? [])]);
+    const iterationScopes = [
+      `[System.IterationPath] IN (${[...backlogPaths].map(wiqlQuote).join(',')})`,
+      ...(settings.importIterationPaths ?? []).map(path => `[System.IterationPath] UNDER ${wiqlQuote(path)}`),
+    ];
+    clauses.push(`(${iterationScopes.join(' OR ')})`);
   }
   for(const path of ids ? [] : pastPaths) clauses.push(`[System.IterationPath] NOT UNDER ${wiqlQuote(path)}`);
   return `SELECT [System.Id] FROM WorkItems WHERE ${clauses.join(' AND ')} ORDER BY [System.Id] ASC`;

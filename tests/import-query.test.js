@@ -51,6 +51,38 @@ test('only leaf types are selected; closed parents are fetched by ID as hierarch
  assert.ok(calls.findIndex(c=>c.name==='neo_work_item_states')<calls.findIndex(c=>c.name==='neo_query_work_items'));
  assert.equal(progress.at(-1).counts.imported,2);
 });
+test('import and task download include each backlog path while keeping the team calendar',async()=>{
+ const {gateway}=gatewayFor(), base=gateway.call;
+ const defaultPath='Project\\Default', otherPath="Project\\Product's backlog", nestedPath=otherPath+'\\Ideas';
+ const outsideSprint='Project\\Other sprint';
+ const backlogPaths=[defaultPath,'Project',otherPath,nestedPath];
+ const leafQueryPaths=[];
+ gateway.call=async(name,args)=>{
+  if(name==='work' && args.action==='get_team_settings') {
+   return {...await base(name,args),backlogIteration:{path:defaultPath}};
+  }
+  if(name==='neo_project_iterations') return [
+   ...backlogPaths.filter(path=>path!=='Project').map(path=>({path,attributes:{}})),
+   {path:outsideSprint,attributes:{finishDate:'2099-01-30'}},
+  ];
+  if(name==='neo_query_work_items' && args.wiql.includes("= 'Task'")) {
+   const list=args.wiql.match(/\[System.IterationPath\] IN \(([^)]+)\)/)?.[1];
+   const paths=[...String(list).matchAll(/'((?:''|[^'])*)'/g)].map(([,path])=>path.replace(/''/g,"'"));
+   leafQueryPaths.push(paths);
+   return {workItems:paths.map((path,index)=>({id:index+1,rev:1,fields:{
+    'System.Title':'Backlog task '+index,'System.State':'Active','System.WorkItemType':'Task','System.IterationPath':path,
+   }})),limited:false};
+  }
+  return base(name,args);
+ };
+ const imported=await gateway.import(config);
+ const downloaded=await gateway.import(config,()=>{},[],{section:'tasks',snapshot:imported});
+ assert.deepEqual(leafQueryPaths,[backlogPaths,backlogPaths]);
+ for(const result of [imported,downloaded]) {
+  assert.deepEqual(result.items.map(item=>item.iterationPath),backlogPaths);
+  assert.deepEqual(result.iterations.map(iteration=>iteration.id),['old','now']);
+ }
+});
 test('unknown state requests a sample decision before the import, stored exclusions prevent another prompt',async()=>{
  const {gateway,calls}=gatewayFor({unknown:true});
  await assert.rejects(()=>gateway.import(config),error=>{assert.equal(error.stateReview.state,'Custom');assert.equal(error.stateReview.item.fields['System.State'],'Custom');return true;});

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { createDemo } from '../server/demo.js';
 import { planningWorkspace, stageChanges, stageCapacity } from '../server/planner.js';
+import { backlogDestination } from '../dist/hierarchy.js';
 
 const source = await readFile(new URL('../dist/app.js', import.meta.url), 'utf8');
 // Exercise the browser's selection and drop handlers with the actual local planner.
@@ -19,7 +20,7 @@ function fixture() {
     plural: (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`,
     selected: () => iteration, nextIteration: () => null, filtered: items => items,
     taskCard: item => `<article data-id="${item.id}">${item.title}</article>`,
-    capacityWarning: () => '', toast: (...args) => notices.push(args),
+    capacityWarning: () => '', backlogDestination, toast: (...args) => notices.push(args),
     document: { addEventListener: (name, handler) => { handlers[name] = handler; } },
     stage: async (id, changes) => {
       calls.push({ id, ...changes });
@@ -99,6 +100,25 @@ test('a drop uses its target person with no active person or a different active 
   assert.equal(context.activePlanningMember, 'ana@example.test');
   await drop(1053, 'backlog');
   assert.equal(context.state.workspace.effectiveItems.find(i => i.id === 1053).iterationPath, context.state.workspace.settings.backlogIteration.path);
+});
+
+test('a task from a secondary backlog is assigned and returns to its branch before or after synchronization', async () => {
+  const { context, workspace, iteration, drop } = fixture();
+  const item = workspace.items.find(i => i.id === 1053), parent = workspace.items.find(i => i.id === item.parent);
+  const path = workspace.config.project + '\\Product';
+  workspace.projectIterations = [{ path, attributes: {} }];
+  item.iterationPath = parent.iterationPath = path;
+  context.state.workspace = planningWorkspace(workspace);
+  await drop(item.id, 'ana@example.test');
+  assert.equal(workspace.drafts[item.id].iterationPath, iteration.path);
+  await drop(item.id, 'backlog');
+  assert.equal(workspace.drafts[item.id], undefined);
+  await drop(item.id, 'ana@example.test');
+  Object.assign(item, workspace.drafts[item.id]);
+  delete workspace.drafts[item.id];
+  context.state.workspace = planningWorkspace(workspace);
+  await drop(item.id, 'backlog');
+  assert.deepEqual(workspace.drafts[item.id], { iterationPath: path });
 });
 
 test('entering nested content on a person card accepts a task drop', () => {
