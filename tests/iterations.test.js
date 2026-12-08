@@ -112,6 +112,10 @@ test('a calendar week restarts in January even when the sprint counter keeps gro
   ]);
   const next = iterationPlan(workspace, { template: 'Semana {n+1}', startDate: '2027-01-11', finishDate: '2027-01-17' });
   assert.equal(next.sources[0].name, 'Semana 03');
+  const mixed = iterationRenames(workspace, { template: '{año} Semana {semana}-{n+1}' });
+  assert.deepEqual(mixed.sources[0].renames.map(row => row.to), [
+    'Release\\2026 Semana 53-01', 'Release\\2027 Semana 01-02',
+  ]);
 });
 
 test('a saved week range uses the actual start and finish and the ISO year of its first week', () => {

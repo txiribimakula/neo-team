@@ -16,6 +16,8 @@ export function calendarTemplate(template) {
       '$1{semana}$2{semanaFin}')
     .replace(/(\bsem(?:ana)?s?\.?\s+)(?:\{\s*n\s*(?:([+-])\s*(\d{1,3}))?\s*\}|\d{1,3}\b)/gi,
       (_, label, sign, offset) => `${label}{semana${sign ? sign + offset : ''}}`)
+    .replace(/(\{\s*semana\s*(?:[+-]\s*\d{1,3})?\s*\}\s*[-–]\s*)\{\s*n\s*(?:([+-])\s*(\d{1,3}))?\s*\}/gi,
+      (_, range, sign, offset) => `${range}${sign ? `{semana${sign}${offset}}` : '{semanaFin}'}`)
     .replace(/\{[^{}]*\}|\b(?:19|20)\d{2}\b/g, part => part.startsWith('{') ? part : '{año}');
 }
 // Characters Azure DevOps does not accept in an iteration name ("\" separates folders).
