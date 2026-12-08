@@ -216,6 +216,8 @@ En **2 · Iteración**, el recuadro **Nombres** tiene el criterio de cada proyec
 - **Renombrar N** lo aplica a las existentes que no lo siguen. Antes se comprueba qué otros equipos del proyecto usan esas iteraciones, porque el cambio también les llega, y se pide confirmación. En Azure DevOps cada iteración se renombra o se mueve por su identificador: conserva fechas, equipos, capacidad y elementos, que pasan a mostrar la ruta nueva. Las carpetas que falten se crean sin fechas; las que queden vacías no se borran.
 - **Condiciones:** no puede haber cambios pendientes de sincronizar, dos iteraciones no pueden acabar con el mismo nombre y, si los nombres se intercambian entre ellas, hay que hacerlo en dos pasos. Si una falla (por ejemplo, sin permiso para editar iteraciones), las ya renombradas se conservan y volver a aplicar sigue con el resto. Los enlaces guardados al taskboard llevan el nombre en la dirección y dejan de funcionar.
 
+- **Borrar** abre el asistente de una iteración. Elige la ruta de destino de sus ítems, revisa los elementos y equipos afectados y confirma el borrado en Azure DevOps.
+
 En Prueba solo se cambia el ejemplo.
 
 ### Buscar

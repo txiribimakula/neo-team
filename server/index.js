@@ -3,6 +3,7 @@ import { globalTemplate, saveGlobalTemplate } from './iteration-settings.js';
 import { availableImportRules } from './import-query.js';
 import {refreshSection,downloadCapacity} from './refresh.js';
 import { iterationPlan, createIteration, addDemoIteration, templatesFor, iterationRenames, sharedIterations, renameIterations, renameLocally } from './iterations.js';
+import { reviewIterationDeletion, deleteIteration } from './iteration-deletion.js';
 import { mergeProjects, sourcesOf, sourceId } from './multi-project.js';
 import http from 'node:http';
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
@@ -168,6 +169,7 @@ const csrf = randomBytes(32).toString('hex');
 let busy = false;
 let importProgress = null;
 let operation = null;
+let iterationDeletionReview = null;
 planner.onProgress = message => { if (operation) operation = {...operation,message,updatedAt:Date.now()}; };
 let stateReview = null;
 let security = null;
@@ -363,7 +365,7 @@ const server = http.createServer(async (req, res) => {
       if (busy) throw fail('Hay una operación en curso. Espera a que termine.', 409);
       if (input.version !== store.data.version) throw fail('La planificación cambió en otra ventana. Recarga para ver la versión actual.', 409);
       busy = true;
-      const labels = { '/api/maintenance': 'Consultando mantenimiento', '/api/my-iteration': 'Consultando mi iteración', '/api/test-plans': 'Consultando planes de prueba', '/api/maintenance-states': 'Consultando estados', '/api/security-groups': 'Consultando grupos de permisos', '/api/security-audit': 'Analizando permisos del grupo', '/api/refresh-section':'Actualizando sección', '/api/create-iteration':'Creando la iteración', '/api/iteration-rename-check':'Comprobando las iteraciones', '/api/iteration-rename':'Renombrando iteraciones', '/api/download-capacity':'Descargando capacidad', '/api/upload-capacity':'Subiendo capacidad', '/api/import': 'Importando equipo', '/api/projects': 'Buscando proyectos', '/api/teams': 'Buscando equipos', '/api/review': 'Revisando cambios', '/api/work-item-states': 'Consultando estados', '/api/sync': 'Sincronizando cambios', '/api/pr-repositories': 'Buscando repositorios', '/api/pr-list': 'Buscando pull requests', '/api/pr-mine': 'Buscando tus pull requests', '/api/pr-review': 'Revisando el pull request con GitHub Copilot', '/api/pr-publish': 'Publicando comentarios en Azure DevOps', '/api/planning-jira-comment': 'Publicando el comentario en Jira', '/api/maintenance-comment': 'Publicando el comentario', '/api/copilot-status': 'Comprobando GitHub Copilot', '/api/jira-settings': 'Conectando con Jira', '/api/jira-refresh': 'Actualizando desde Jira', '/api/assistant': 'Consultando a GitHub Copilot', '/api/pipelines': 'Consultando los pipelines', '/api/pipeline-review': 'Revisando el pipeline con GitHub Copilot' };
+      const labels = { '/api/maintenance': 'Consultando mantenimiento', '/api/my-iteration': 'Consultando mi iteración', '/api/test-plans': 'Consultando planes de prueba', '/api/maintenance-states': 'Consultando estados', '/api/security-groups': 'Consultando grupos de permisos', '/api/security-audit': 'Analizando permisos del grupo', '/api/refresh-section':'Actualizando sección', '/api/create-iteration':'Creando la iteración', '/api/iteration-delete-check':'Revisando el borrado de la iteración', '/api/iteration-delete':'Borrando la iteración', '/api/iteration-rename-check':'Comprobando las iteraciones', '/api/iteration-rename':'Renombrando iteraciones', '/api/download-capacity':'Descargando capacidad', '/api/upload-capacity':'Subiendo capacidad', '/api/import': 'Importando equipo', '/api/projects': 'Buscando proyectos', '/api/teams': 'Buscando equipos', '/api/review': 'Revisando cambios', '/api/work-item-states': 'Consultando estados', '/api/sync': 'Sincronizando cambios', '/api/pr-repositories': 'Buscando repositorios', '/api/pr-list': 'Buscando pull requests', '/api/pr-mine': 'Buscando tus pull requests', '/api/pr-review': 'Revisando el pull request con GitHub Copilot', '/api/pr-publish': 'Publicando comentarios en Azure DevOps', '/api/planning-jira-comment': 'Publicando el comentario en Jira', '/api/maintenance-comment': 'Publicando el comentario', '/api/copilot-status': 'Comprobando GitHub Copilot', '/api/jira-settings': 'Conectando con Jira', '/api/jira-refresh': 'Actualizando desde Jira', '/api/assistant': 'Consultando a GitHub Copilot', '/api/pipelines': 'Consultando los pipelines', '/api/pipeline-review': 'Revisando el pipeline con GitHub Copilot' };
       operation = { id: typeof input.operationId === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(input.operationId) ? input.operationId : randomBytes(16).toString('hex'), path, status: 'running', title: labels[path] || 'Guardando cambios locales', phase: 'connection', message: 'Preparando la operación…', counts: {}, startedAt: Date.now(), updatedAt: Date.now(), cancellable: ['/api/review', '/api/pipelines', '/api/pipeline-review', '/api/assistant','/api/jira-refresh', '/api/pr-repositories', '/api/pr-list', '/api/pr-mine', '/api/pr-review', '/api/copilot-status', '/api/refresh-section', '/api/import', '/api/projects', '/api/teams', '/api/security-groups', '/api/security-audit', '/api/maintenance', '/api/my-iteration', '/api/test-plans', '/api/maintenance-states', '/api/work-item-states'].includes(path) };
       try {
         // Load the available task states on demand for the local editor.
@@ -1013,6 +1015,23 @@ const server = http.createServer(async (req, res) => {
           const templates=templatesFor(store.data[store.data.mode],input);
           if(!Object.keys(templates).length) throw fail('Escribe el nombre de la iteración.');
           await store.save(withTemplates(structuredClone(store.data),templates));
+        } else if (path === '/api/iteration-delete-check') {
+          iterationDeletionReview = null;
+          let plan;
+          try { plan = await reviewIterationDeletion(store.data[store.data.mode], input, azure, progress => { operation = {...operation, ...progress, updatedAt:Date.now()}; }); }
+          catch (error) { throw fail(error.message); }
+          const reviewId = randomBytes(16).toString('hex');
+          iterationDeletionReview = { reviewId, version: store.data.version, plan };
+          return json(res, { result: { reviewId, path: plan.iteration.path, destination: plan.destination.path, teams: plan.teams, items: plan.items, unreadable: plan.unreadable }, state: publicState({ operationComplete:true }) });
+        } else if (path === '/api/iteration-delete') {
+          const review = iterationDeletionReview;
+          if (store.data.mode !== 'azure' || !review || review.reviewId !== input.reviewId || review.version !== store.data.version) throw fail('Vuelve a revisar la iteración antes de borrarla.', 409);
+          iterationDeletionReview = null;
+          const { workspace, warning } = await deleteIteration(store.data.azure, review.plan, azure, store.data.stateRules ?? [], progress => { operation = {...operation, ...progress, updatedAt:Date.now()}; });
+          step('Guardando la copia local…');
+          await store.save({ ...store.data, azure: workspace });
+          planner.review = null;
+          return json(res, { result: { warning }, state: publicState({ operationComplete:true }) });
         } else if(path==='/api/iteration-rename-check') {
           // Before renaming: the other teams that use these iterations.
           let plan;

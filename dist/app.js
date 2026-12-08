@@ -847,6 +847,10 @@ const namingKind={past:'Anterior',current:'En curso',next:'Siguiente',other:'Sin
 // undated ones are dashed; the reasoning behind each row is on hover.
 function namingRows(plan, source) {
   const { config }=source;
+  const tree=source.projectIterations ?? [];
+  const protectedPaths=[source.settings?.backlogIteration?.path,source.settings?.defaultIteration?.path].filter(Boolean).map(path=>path.toLowerCase());
+  const parentPaths=new Set(tree.map(i=>i.path.slice(0,i.path.lastIndexOf('\\')).toLowerCase()));
+  const deletable=new Set(tree.filter(i=>relativePath(i.path) && !i.hasChildren && !parentPaths.has(i.path.toLowerCase()) && !protectedPaths.includes(i.path.toLowerCase())).map(i=>i.id));
   const calendar=new Intl.DateTimeFormat('es',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'});
   const endpoint=value=>{
     if (datesProblem(value,value)) return '<span class="date-missing">Sin fecha válida</span>';
@@ -864,7 +868,8 @@ function namingRows(plan, source) {
     const originalDates=row.startDate || row.finishDate ? `<span>${range(row.startDate,row.finishDate)}</span>` : '';
     const proposedDates=row.dateProposal?.startDate ? `<span class="date-proposal">Fechas propuestas · ${range(row.dateProposal.startDate,row.dateProposal.finishDate)}</span>` : '';
     const dates=originalDates+proposedDates || '<span class="date-missing">Sin fechas</span>';
-    return `<li class="naming-row kind-${row.kind==='next' ? 'future' : row.kind} ${row.changed ? 'changed' : ''} ${row.problem ? 'invalid' : ''}" title="${escape(row.dateProposal?.explanation ?? row.explanation ?? '')}"><span class="iteration-when">${namingKind[row.kind]}</span><span class="naming-names">${names}</span><span class="naming-dates">${dates}</span>${row.problem ? `<small role="alert">${escape(row.problem)}</small>` : ''}</li>`;
+    const remove=state.mode==='azure' && deletable.has(row.id) ? `<button type="button" class="button small danger" data-action="iteration-delete-open" data-project="${escape(config.project)}" data-iteration="${escape(row.id)}" aria-label="Borrar ${escape(row.from)}">Borrar</button>` : '';
+    return `<li class="naming-row kind-${row.kind==='next' ? 'future' : row.kind} ${row.changed ? 'changed' : ''} ${row.problem ? 'invalid' : ''}" title="${escape(row.dateProposal?.explanation ?? row.explanation ?? '')}"><span class="iteration-when">${namingKind[row.kind]}</span><span class="naming-names">${names}${remove}</span><span class="naming-dates">${dates}</span>${row.problem ? `<small role="alert">${escape(row.problem)}</small>` : ''}</li>`;
   }).join('');
 }
 // What the pattern gives the next iteration, so the input shows its effect as it is typed.
@@ -908,6 +913,34 @@ async function confirmNaming() {
   catch (error) { render();toast(error.message,'error');return; }
   const renamed=count===1 ? '1 iteración renombrada' : `${count} iteraciones renombradas`;
   namingDrafts={};render();toast(`${renamed} ${state.mode==='demo' ? 'en el ejemplo' : 'en Azure DevOps'}.`);
+}
+function openIterationDeletion(el) {
+  const { project, iteration }=el.dataset, source=namingSources().find(s=>s.config.project===project);
+  const tree=source?.projectIterations ?? [], selected=tree.find(i=>i.id===iteration);
+  if (!selected) throw new Error('Actualiza el histórico de iteraciones del proyecto.');
+  const options=tree.filter(i=>i.id!==iteration).sort((a,b)=>a.path.localeCompare(b.path,'es',{numeric:true}))
+    .map(i=>`<option value="${escape(i.id)}">${escape(i.path)}</option>`).join('');
+  showModal('Borrar iteración', selected.path,
+    `<form id="iteration-delete-form" data-project="${escape(project)}" data-iteration="${escape(iteration)}"><label class="form-field">Destino de los ítems<select name="destination" required><option value="" selected disabled>Elige una ruta de destino</option><option value="root">${escape(project)} (raíz del proyecto)</option>${options}</select><small>Azure DevOps moverá a esta ruta los ítems que sigan asignados a la iteración.</small></label></form>`,
+    '<button type="button" class="button" data-action="close">Cancelar</button><button type="submit" class="button primary" form="iteration-delete-form">Revisar impacto</button>');
+}
+async function reviewIterationDeletion(form) {
+  const destination=form.elements.destination.value;
+  const { result }=await runOperation('/api/iteration-delete-check', {
+    project:form.dataset.project, iterationId:form.dataset.iteration, destinationId:destination==='root' ? '' : destination,
+  }, 'Revisar borrado', 'Buscando ítems y equipos en Azure DevOps.');
+  const { ids, limited }=result.items;
+  const items=ids.length ? `${limited ? 'Más de ' : ''}${ids.length} ítems encontrados` : 'Sin ítems encontrados';
+  const teams=result.teams.length ? escape(result.teams.join(', ')) : 'Sin equipos encontrados';
+  showModal('Confirmar borrado', result.path,
+    `<p><strong>Destino de los ítems</strong><br>${escape(result.destination)}</p><p><strong>${items}</strong>${ids.length ? `<br>${ids.map(id=>`#${escape(id)}`).join(', ')}` : ''}</p><p><strong>Equipos que usan la iteración</strong><br>${teams}</p>${result.unreadable ? `<p class="notice warning">No se pudo comprobar el uso en ${escape(result.unreadable)} equipos.</p>` : ''}<p class="notice warning">El borrado es definitivo y puede afectar a los informes históricos de Azure DevOps.</p>`,
+    `<button type="button" class="button" data-action="close">Cancelar</button><button type="button" class="button primary danger" data-action="iteration-delete-confirm" data-review="${escape(result.reviewId)}">Borrar en Azure DevOps</button>`);
+}
+async function confirmIterationDeletion(el) {
+  const { result }=await runOperation('/api/iteration-delete', {reviewId:el.dataset.review}, 'Borrar iteración', 'Azure DevOps está aplicando el borrado y la reasignación.');
+  renameCheck=null;
+  render();
+  toast(result.warning ?? 'Iteración borrada en Azure DevOps.', result.warning ? 'warning' : 'success');
 }
 // A new iteration is written in its own card: the name each project's criterion
 // gives it, and its dates.
@@ -2749,6 +2782,8 @@ const actions = {
     input.setRangeText(el.dataset.token,start,end,'end');namingInput(input);
   },
   'naming-save':saveNaming,
+  'iteration-delete-open':openIterationDeletion,
+  'iteration-delete-confirm':confirmIterationDeletion,
   'naming-apply':checkNaming,
   'naming-confirm':confirmNaming,
   'naming-cancel':()=>{renameCheck=null;render();$('[data-action="naming-apply"]')?.focus();},
@@ -2908,6 +2943,7 @@ document.addEventListener('keydown', event => {
 document.addEventListener('submit', async event => {
   event.preventDefault(); if (pending) return;
   try {
+    if (event.target.id === 'iteration-delete-form') { await reviewIterationDeletion(event.target); return; }
     if (event.target.id === 'new-iteration-form') { await submitNewIteration(event.target); return; }
     if (event.target.id === 'pj-comment-form') {await submitPlanningJiraComment(event.target);return;}
     if (event.target.id === 'pj-filter-form') {

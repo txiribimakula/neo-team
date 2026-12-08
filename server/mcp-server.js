@@ -183,9 +183,10 @@ server.tool('neo_team_days_off_write', 'Replace the team-wide days off of an ite
 // The REST client resolves a 404 as null, so a missing node reads as null.
 async function iterationNodes(project) {
   const wit = await (await connectionProvider()).getWorkItemTrackingApi(), options = wit.createRequestOptions('application/json', '7.1');
-  const url = segments => `https://dev.azure.com/${organization}/${encodeURIComponent(project)}/_apis/wit/classificationnodes/Iterations${segments.map(s => `/${encodeURIComponent(s)}`).join('')}?api-version=7.1&$depth=1`;
+  const url = segments => `https://dev.azure.com/${organization}/${encodeURIComponent(project)}/_apis/wit/classificationnodes/Iterations${segments.map(s => `/${encodeURIComponent(s)}`).join('')}?api-version=7.1`;
   const nodes = {
-    get: async segments => (await wit.rest.get(url(segments), options)).result,
+    get: async segments => (await wit.rest.get(`${url(segments)}&$depth=1`, options)).result,
+    remove: async (segments, targetId) => wit.rest.del(`${url(segments)}&$reclassifyId=${targetId}`, options),
     create: async (parent, body) => (await wit.rest.create(url(parent), body, options)).result,
     rename: async (segments, name) => (await wit.rest.update(url(segments), { name }, options)).result,
     // Folders without dates, created where they are missing.
@@ -259,11 +260,24 @@ server.tool('neo_iteration_rename_write', 'Rename an iteration or move it to ano
   emit('info', `«${from.join('\\')}» → «${to.join('\\')}» en ${project}.`);
   return done(target);
 });
+server.tool('neo_iteration_delete_write', 'Delete one leaf iteration and reclassify its work items to a verified destination in the same project.', {
+  project: z.string().min(1), id: z.string().min(1).max(100), path: z.string().min(1).max(4000),
+  destinationPath: z.string().max(4000), destinationId: z.string().min(1).max(100).nullable(),
+}, async ({ project, id, path, destinationPath, destinationId }) => {
+  const nodes = await iterationNodes(project), from = segmentsOf(path), to = segmentsOf(destinationPath);
+  if (!from.length || lower(from) === lower(to) || lower(to).startsWith(`${lower(from)}\\`)) throw new Error('Elige otra ruta de destino.');
+  const [node, destination] = await Promise.all([nodes.get(from), nodes.get(to)]);
+  if (node?.identifier !== id || node.hasChildren || node.children?.length) throw new Error(`«${path}» ha cambiado o contiene subiteraciones. Actualiza el histórico antes de repetir.`);
+  if (!Number.isInteger(destination?.id) || (to.length && destination.identifier !== destinationId)) throw new Error('La ruta de destino ha cambiado. Revisa la selección.');
+  await nodes.remove(from, destination.id);
+  if (await nodes.get(from)) throw new Error(`Azure DevOps no confirmó el borrado de «${path}».`);
+  return { content: [{ type: 'text', text: JSON.stringify({ id }) }] };
+});
 // Which other teams of the project use some iterations: renaming them reaches those
 // teams too. Teams whose iterations cannot be read are counted apart.
 server.tool('neo_iteration_teams', 'List the other teams of the project that use the given iterations.', {
-  project: z.string().min(1), team: z.string().min(1), ids: z.array(z.string().min(1).max(100)).min(1).max(500),
-}, async ({ project, team, ids }) => {
+  project: z.string().min(1), team: z.string().min(1), ids: z.array(z.string().min(1).max(100)).min(1).max(500), includeCurrent: z.boolean().optional(),
+}, async ({ project, team, ids, includeCurrent }) => {
   const connection = await connectionProvider(), core = await connection.getCoreApi(), work = await connection.getWorkApi();
   const teams = [];
   for (let skip = 0; ; skip += 500) {
@@ -271,7 +285,7 @@ server.tool('neo_iteration_teams', 'List the other teams of the project that use
     teams.push(...page);
     if (page.length < 500) break;
   }
-  const others = teams.filter(t => t.name.toLowerCase() !== team.toLowerCase()), wanted = new Set(ids), shared = Object.fromEntries(ids.map(i => [i, []]));
+  const others = includeCurrent ? teams : teams.filter(t => t.name.toLowerCase() !== team.toLowerCase()), wanted = new Set(ids), shared = Object.fromEntries(ids.map(i => [i, []]));
   let unreadable = 0;
   for (let offset = 0; offset < others.length; offset += 4) {
     await Promise.all(others.slice(offset, offset + 4).map(async other => {

@@ -140,8 +140,10 @@ test('review UI has one global input, every project in details, visible original
   assert.ok(result.html.includes('href="https://dev.azure.com/org/Project/_sprints/taskboard/Core%20Team/Project/Wrong"'));
   assert.ok(result.html.includes('href="https://dev.azure.com/org/Other/_sprints/taskboard/Other%20Team/Other/2025/Sprint%202"'));
   assert.doesNotMatch(result.html,/\/_apis\//);
+  assert.match(result.html,/data-action="iteration-delete-open" data-project="Project" data-iteration="a"/);
   state.mode='demo';
   assert.doesNotMatch(render().html,/class="naming-link"/);
+  assert.doesNotMatch(render().html,/data-action="iteration-delete-open"/);
   state.mode='azure';
   assert.match(result.html,/<strong>Semana 44-45<\/strong>/);
   assert.equal(result.name,'Semana 44-45');
