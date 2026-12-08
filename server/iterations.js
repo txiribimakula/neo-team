@@ -23,46 +23,70 @@ export function templatesFor(workspace, input) {
 
 export function iterationPlan(workspace, input) {
   if (!workspace) throw new Error('Importa un equipo primero.');
+  const projectSources = sourcesOf(workspace);
   const templates = templatesFor(workspace, input), { startDate, finishDate } = input ?? {};
-  if (sourcesOf(workspace).some(source => !templates[source.id])) throw new Error('Escribe el nombre de la iteración.');
+  if (projectSources.some(source => !templates[source.id])) throw new Error('Escribe el nombre de la iteración.');
   const problem = datesProblem(startDate, finishDate);
   if (problem) throw new Error(problem);
   // A shared iteration with the same dates is joined, as when another project already has it.
   const taken = overlapping(workspace.iterations.filter(i => !sameDates(i, startDate, finishDate)), startDate, finishDate);
   if (taken) throw new Error(`Las fechas se solapan con «${taken.name}».`);
-  const numbering = globalNumbers(sourcesOf(workspace));
-  const sources = sourcesOf(workspace).map(source => {
+  const { numbers } = globalNumbers(projectSources);
+  const number = numbers.get(`${startDate}/${finishDate}`) ?? Math.max(0, ...numbers.values()) + 1;
+  const sources = projectSources.map(source => {
+    // The shared calendar matches by dates, even when teams use different names.
+    const existing = source.iterations.find(i => sameDates(i, startDate, finishDate));
+    if (existing) return { source, name: existing.name, exists: true, parentPath: folderOf(relativePath(existing.path)) };
     const template = templates[source.id], last = latestIteration(source.iterations);
-    const name = sprintName(template, { startDate, finishDate, number: numbering.numbers.get(`${startDate}/${finishDate}`) ?? Math.max(0, ...numbering.numbers.values()) + 1 });
+    const name = sprintName(template, { startDate, finishDate, number });
     const invalid = nameProblem(name);
     if (invalid) throw new Error(invalid);
     // "" is the root of the project; without iterations, the team's backlog iteration.
     const path = placeName(template, name, last ? folderOf(relativePath(last.path)) : relativePath(source.settings?.backlogIteration?.path));
-    const existing = source.iterations.find(i => relativePath(i.path).toLowerCase() === path.toLowerCase());
-    if (existing && !sameDates(existing, startDate, finishDate)) throw new Error(`«${path}» ya existe en ${source.config.project}.`);
-    const clash = !existing && overlapping(source.iterations, startDate, finishDate);
+    const samePath = i => relativePath(i.path).toLowerCase() === path.toLowerCase();
+    const node = source.iterations.find(samePath) ?? source.projectIterations?.find(samePath);
+    if (node && !sameDates(node, startDate, finishDate)) throw new Error(`«${path}» ya existe en ${source.config.project} con otras fechas.`);
+    const clash = overlapping(source.iterations, startDate, finishDate);
     if (clash) throw new Error(`Las fechas se solapan con «${clash.name}» de ${source.config.project}.`);
-    return { source, name: leafOf(path), exists: !!existing, parentPath: folderOf(path) };
+    return { source, name: leafOf(path), exists: false, parentPath: folderOf(path) };
   });
   return { templates, startDate, finishDate, sources };
 }
 
 export async function createIteration(workspace, plan, azure, rules, report = () => {}) {
-  const { startDate, finishDate } = plan, total = plan.sources.length;
-  for (const [index, { source, name, parentPath, exists }] of plan.sources.entries()) {
-    if (exists) continue;
-    report({ phase: 'iterations', message: `${source.config.project} (${index + 1}/${total}) · Creando «${name}»…` });
-    await azure.open(source.config);
-    await azure.createIteration(source.config, { parentPath, name, startDate, finishDate });
+  const { startDate, finishDate } = plan, missing = plan.sources.filter(entry => !entry.exists);
+  if (!missing.length) return workspace;
+  let failure;
+  for (const [index, { source, name, parentPath }] of missing.entries()) {
+    report({ phase: 'iterations', message: `${source.config.project} (${index + 1}/${missing.length}) · Creando «${name}»…` });
+    try {
+      await azure.open(source.config);
+      await azure.createIteration(source.config, { parentPath, name, startDate, finishDate });
+    } catch (error) {
+      failure = new Error(`${source.config.project}: ${error.message}`, { cause: error });
+      break;
+    }
   }
-  const next = await refreshSection(workspace, 'iterations', azure, rules, report);
-  if (!next.iterations.some(i => sameDates(i, startDate, finishDate))) throw new Error('La iteración se ha creado en Azure DevOps, pero el equipo todavía no la lista. Actualiza las iteraciones en unos segundos.');
+  let next;
+  try { next = await refreshSection(workspace, 'iterations', azure, rules, report); }
+  catch (error) {
+    if (failure) failure.message += ` Tampoco se pudo actualizar el calendario: ${error.message}`;
+    throw failure ?? error;
+  }
+  const unconfirmed = sourcesOf(next).filter(source => !source.iterations.some(i => sameDates(i, startDate, finishDate)));
+  if (unconfirmed.length) {
+    const error = failure ?? new Error(`Azure DevOps todavía no lista la iteración en ${unconfirmed.map(s => s.config.project).join(', ')}. Actualiza las iteraciones en unos segundos.`);
+    error.workspace = next;
+    throw error;
+  }
   return next;
 }
 
 // The example data: the iteration is added to the local copy only.
 export function addDemoIteration(workspace, plan) {
-  const { source, name, parentPath } = plan.sources[0], id = `sprint-${Date.now().toString(36)}`;
+  const { source, name, parentPath, exists } = plan.sources[0];
+  if (exists) return workspace.iterations.find(i => sameDates(i, plan.startDate, plan.finishDate));
+  const id = `sprint-${Date.now().toString(36)}`;
   const iteration = { id, name, path: [source.config.project, parentPath, name].filter(Boolean).join('\\'), attributes: { startDate: `${plan.startDate}T00:00:00Z`, finishDate: `${plan.finishDate}T00:00:00Z`, timeFrame: 2 } };
   workspace.iterations = [...workspace.iterations, iteration].sort((a, b) => day(a.attributes?.startDate).localeCompare(day(b.attributes?.startDate)));
   workspace.capacities = { ...workspace.capacities, [id]: { daysOff: [], teamMembers: [] } };

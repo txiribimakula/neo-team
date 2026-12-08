@@ -223,7 +223,12 @@ server.tool('neo_iteration_create_write', 'Create an iteration with its dates an
     node = await nodes.create(parent, { name, attributes: { startDate: `${startDate}T00:00:00Z`, finishDate: `${finishDate}T00:00:00Z` } });
   }
   if (!node?.identifier) throw new Error('Azure DevOps no confirmó la iteración creada.');
-  await work.postTeamIteration({ id: node.identifier }, { project, team });
+  const teamContext = { project, team };
+  try { await work.postTeamIteration({ id: node.identifier }, teamContext); }
+  catch (error) {
+    const iterations = await work.getTeamIterations(teamContext).catch(() => []);
+    if (!iterations?.some(iteration => iteration.id === node.identifier)) throw error;
+  }
   emit('info', `Iteración «${name}» ${reused ? 'ya existía' : 'creada'} y añadida al equipo ${team}.`);
   return { content: [{ type: 'text', text: JSON.stringify({ id: node.identifier, name: node.name, path: node.path, attributes: node.attributes, reused }) }] };
 });

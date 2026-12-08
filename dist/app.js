@@ -12,7 +12,7 @@ import { jiraView, ticketDetail, ticketHead, settingsFrom as jiraSettingsFrom, s
 import { matchesQuery, compileQuery } from './search.js';
 import { planningJiraView, parentOptions, PLANNING_JIRA_TABS } from './planning-jira.js';
 import { timelineView, timelineGroups, timelineStories, withFilter, newTimeline, editableRanges, storeRanges, resetRanges, addDay, zoomStep, DAY_WIDTH } from './timeline.js';
-import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange, calendarTemplate, datesProblem, isoWeek, isoWeekYear, hasWeekTokens, iterationWeeks, diffIterationName } from './sprint-name.js';
+import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, relativePath, globalNumbers, iterationRange, calendarTemplate, datesProblem, isoWeek, isoWeekYear, hasWeekTokens, iterationWeeks, diffIterationName } from './sprint-name.js';
 import { hierarchy, ancestors, filterHierarchy, isExecutable, typeRank, hasPlanningCapacity, estimateFields, previousIteration, currentIteration, hasEnded, completedState, isCompleted, markSnapshot, localDay } from './hierarchy.js';
 const localFolderOf = el => localFolder(state, el.dataset.project, el.dataset.repository);
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -700,10 +700,11 @@ function treeView({ availableOnly = false, search = query, filter = '' } = {}) {
     if (!isExecutable(node)) {
       return `<details class="hierarchy-branch" data-node="${node.id}" ${search || quick || !collapsed.has(node.id) ? 'open' : ''}><summary><span class="branch-chevron">›</span>${type}<span class="branch-title">${node.project ? `<small class="pill">${escape(node.project)}</small> ` : ''}${escape(node.title)} <small>${taskId(node)}${node.contextOnly ? ' · contexto' : ''}</small>${node.modified ? `<span class="pill changed">${pendingLabel(node)}</span>` : ''}</span><button class="button small" data-action="create" data-parent="${node.id}" aria-label="Crear hijo de ${escape(node.title)}">+</button><button class="button small" data-action="edit" data-task="${node.id}">Editar</button></summary><div class="hierarchy-children">${node.children.map(child=>nodeHtml(child,depth+1)).join('') || '<p class="branch-empty">Sin tareas o bugs disponibles en esta rama.</p>'}</div></details>`;
     }
-    const effort=node.remainingWork !== null ? `${number(node.remainingWork)} h` : node.points !== null ? `${number(node.points)} pts` : 'Sin estimar';
+    const effort=node.remainingWork != null ? `${number(node.remainingWork)} h` : node.points != null ? `${number(node.points)} pts` : availableOnly ? '' : 'Sin estimar';
+    const estimate=availableOnly ? estimateIndicator(missingEstimateLabel(node,estimateFields(ws,node))) : '';
     const planned=availableOnly && iteration && node.iterationPath===iteration.path;
     const status=planned ? (node.assignedTo ? `Asignada a ${memberName(node.assignedTo)}` : `En ${iteration.name}, sin responsable`) : iterationName(node.iterationPath);
-    const contents=`<div class="leaf-copy"><div class="leaf-meta">${type}<span>${taskId(node)}</span>${node.project ? `<span class="pill">${escape(node.project)}</span>` : ''}${node.modified ? `<span class="pill changed">${pendingLabel(node)}</span>` : ''}</div><button class="leaf-title" data-action="edit" data-task="${node.id}">${escape(node.title)}</button><span class="leaf-status">${escape(status)}${!planned && node.assignedTo ? ` · ${escape(memberName(node.assignedTo))}` : ''}</span></div><span class="effort">${effort}</span>${duplicateButton(node)}${availableOnly ? assignActiveButton(node) : ''}`;
+    const contents=`<div class="leaf-copy"><div class="leaf-meta">${type}<span>${taskId(node)}</span>${estimate}${node.project ? `<span class="pill">${escape(node.project)}</span>` : ''}${node.modified ? `<span class="pill changed">${pendingLabel(node)}</span>` : ''}</div><button class="leaf-title" data-action="edit" data-task="${node.id}">${escape(node.title)}</button><span class="leaf-status">${escape(status)}${!planned && node.assignedTo ? ` · ${escape(memberName(node.assignedTo))}` : ''}</span></div>${effort ? `<span class="effort">${effort}</span>` : ''}${duplicateButton(node)}${availableOnly ? assignActiveButton(node) : ''}`;
     const leaf=`<div class="hierarchy-leaf ${planned ? 'planned-local' : ''}" draggable="true" data-drag-task="${node.id}">${contents}</div>`;
     return leaf + (node.children.length ? `<div class="hierarchy-children">${node.children.map(child=>nodeHtml(child,depth+1)).join('')}</div>` : '');
   }
@@ -810,7 +811,10 @@ function iterationView() {
   const iterations=[...new Map(planningIterations().map(i=>[iterationRange(i),i])).values()], kinds=iterationKinds(iterations);
   return `<section class="iteration-step"><div class="iteration-options">${finishedIterations()}${iterations.map(i=>{
     const planned=ws.effectiveItems.filter(item=>isExecutable(item) && item.iterationPath===i.path).length, kind=kinds.get(i.id), active=i.id===selectedOne?.id;
-    return `<button type="button" class="iteration-option kind-${kind} ${active ? 'active' : ''}" data-action="choose-iteration" data-iteration="${escape(i.id)}" aria-pressed="${active}"><span class="iteration-tags"><span class="iteration-when">${iterationKindLabel[kind]}</span></span><strong>${escape(proposedName(i))}</strong><span>${date(i.attributes?.startDate)} — ${date(i.attributes?.finishDate)}</span><small>${planned} tarea${planned===1 ? '' : 's'} planificada${planned===1 ? '' : 's'}</small></button>`;
+    const [startDate,finishDate]=iterationRange(i).split('/');
+    const missing=ws.sources && !datesProblem(startDate,finishDate) ? missingIterationProjects(startDate,finishDate).length : 0;
+    const card=`<button type="button" class="iteration-option kind-${kind} ${active ? 'active' : ''}" data-action="choose-iteration" data-iteration="${escape(i.id)}" aria-pressed="${active}"><span class="iteration-tags"><span class="iteration-when">${iterationKindLabel[kind]}</span></span><strong>${escape(proposedName(i))}</strong><span>${date(i.attributes?.startDate)} — ${date(i.attributes?.finishDate)}</span><small>${planned} tarea${planned===1 ? '' : 's'} planificada${planned===1 ? '' : 's'}</small></button>`;
+    return missing ? `<div class="iteration-project-option">${card}<button type="button" class="button small" data-action="new-iteration" data-start-date="${startDate}" data-finish-date="${finishDate}">Crear en ${plural(missing,'proyecto pendiente','proyectos pendientes')}</button></div>` : card;
   }).join('')}${newIterationCard()}</div>${namingSection()}</section>`;
 }
 // One global criterion, with a complete expandable history for each project.
@@ -985,18 +989,34 @@ async function confirmIterationDeletion(el) {
 // A new iteration is written in its own card: the name each project's criterion
 // gives it, and its dates.
 let newIteration=null;
-function newIterationNames() {
-  const numbers=namingNumbering().numbers;
-  return [{path:sprintName(namingTemplate(),{startDate:newIteration.startDate,finishDate:newIteration.finishDate,number:numbers.get(`${newIteration.startDate}/${newIteration.finishDate}`) ?? Math.max(0,...numbers.values())+1})}];
+function missingIterationProjects(startDate,finishDate) {
+  const range=`${startDate}/${finishDate}`;
+  return namingSources().filter(source=>!source.iterations.some(i=>iterationRange(i)===range));
 }
-const newIterationPreview=()=>newIterationNames().map(({path})=>`<span>${escape(path) || '—'}</span>`).join('');
-function openNewIteration() {
-  newIteration={...nextDates(state.workspace.iterations),error:''};
+function newIterationPreview() {
+  const {startDate,finishDate}=newIteration;
+  const numbers=namingNumbering().numbers;
+  return escape(sprintName(namingTemplate(),{startDate,finishDate,number:numbers.get(`${startDate}/${finishDate}`) ?? Math.max(0,...numbers.values())+1})) || '—';
+}
+function newIterationScope() {
+  const {startDate,finishDate}=newIteration;
+  const problem=datesProblem(startDate,finishDate);
+  if (problem) return {label:'Crear',message:problem,disabled:true};
+  const pendingProjects=missingIterationProjects(startDate,finishDate);
+  if (!pendingProjects.length) return {label:'Crear',message:state.workspace.sources ? 'Ya existe en todos los proyectos.' : 'La iteración ya existe.',disabled:true};
+  if (!state.workspace.sources) return {label:'Crear',message:'',disabled:false};
+  const all=pendingProjects.length===state.workspace.sources.length;
+  return {label:all ? 'Crear en todos los proyectos' : 'Crear donde falta',message:pendingProjects.map(source=>source.config.project).join(', '),disabled:false};
+}
+function openNewIteration({startDate,finishDate}) {
+  const dates=startDate && finishDate ? {startDate,finishDate} : nextDates(state.workspace.iterations);
+  newIteration={...dates,error:''};
 }
 function newIterationCard() {
   if (!newIteration) return '<button type="button" class="iteration-option iteration-new" data-action="new-iteration" title="Nueva iteración" aria-label="Nueva iteración">+</button>';
   const {startDate,finishDate,error}=newIteration;
-  return `<form class="iteration-option iteration-new open" id="new-iteration-form"><span class="iteration-tags"><span class="iteration-when">Nueva</span></span><strong class="iteration-preview" aria-live="polite">${newIterationPreview()}</strong><span class="iteration-dates"><input type="date" name="startDate" data-new-iteration value="${startDate}" required aria-label="Inicio"><span aria-hidden="true">—</span><input type="date" name="finishDate" data-new-iteration value="${finishDate}" required aria-label="Fin"></span><small class="iteration-error" role="alert" ${error ? '' : 'hidden'}>${escape(error)}</small><span class="iteration-new-actions"><button type="submit" class="button small primary">Crear</button><button type="button" class="button small" data-action="cancel-new-iteration">Cancelar</button></span></form>`;
+  const {label,message,disabled}=newIterationScope();
+  return `<form class="iteration-option iteration-new open" id="new-iteration-form"><span class="iteration-tags"><span class="iteration-when">Crear iteración</span></span><strong class="iteration-preview" aria-live="polite">${newIterationPreview()}</strong><span class="iteration-dates"><input type="date" name="startDate" data-new-iteration value="${startDate}" required aria-label="Inicio"><span aria-hidden="true">—</span><input type="date" name="finishDate" data-new-iteration value="${finishDate}" required aria-label="Fin"></span><small class="iteration-scope" role="status">${escape(message)}</small><small class="iteration-error" role="alert" ${error ? '' : 'hidden'}>${escape(error)}</small><span class="iteration-new-actions"><button type="submit" class="button small primary" ${disabled ? 'disabled' : ''}>${label}</button><button type="button" class="button small" data-action="cancel-new-iteration">Cancelar</button></span></form>`;
 }
 function newIterationInput(el) {
   // Moving the start keeps the length of the iteration.
@@ -1006,16 +1026,24 @@ function newIterationInput(el) {
   }
   newIteration[el.name]=el.value;newIteration.error='';
   $('#new-iteration-form .iteration-error').hidden=true;
-  $('#new-iteration-form .iteration-preview').innerHTML=newIterationPreview();
+  const form=$('#new-iteration-form'), button=$('[type="submit"]',form), {label,message,disabled}=newIterationScope();
+  $('.iteration-preview',form).innerHTML=newIterationPreview();
+  $('.iteration-scope',form).textContent=message;
+  button.textContent=label;
+  button.disabled=disabled;
 }
 async function submitNewIteration(form) {
-  const button=$('[type="submit"]',form), names=newIterationNames().map(n=>n.path), {startDate,finishDate}=newIteration;
+  const button=$('[type="submit"]',form), {startDate,finishDate}=newIteration;
+  if (button.disabled || pending) return;
   button.textContent='Creando…';
-  try { await request('/api/create-iteration',{...namingTemplates(),startDate,finishDate}); }
+  let result;
+  try { ({result}=await request('/api/create-iteration',{...namingTemplates(),startDate,finishDate})); }
   catch (error) { newIteration.error=error.message;render();$('#new-iteration-form [name="startDate"]')?.focus();return; }
-  const created=planningIterations().find(i=>String(i.attributes?.startDate ?? '').slice(0,10)===startDate);
+  const created=planningIterations().find(i=>iterationRange(i)===`${startDate}/${finishDate}`);
   if (created) chooseIteration(created.id);
-  namingDrafts={};newIteration=null;render();toast(state.mode==='demo' ? `«${names.join('», «')}» creada en los datos de prueba.` : `«${names.join('», «')}» creada en Azure DevOps.`);
+  if (result.projects.length) namingDrafts={};
+  newIteration=null;render();
+  toast(!result.projects.length ? 'La iteración ya estaba disponible.' : state.mode==='demo' ? 'Iteración creada en los datos de prueba.' : `Iteración disponible en ${result.projects.join(', ')}.`);
 }
 // The finished iteration whose open tasks are decided in Tareas comes first. It
 // is not planned; without it, its tasks can be downloaded from here.
@@ -1255,7 +1283,7 @@ function capacityGrid(ws,iteration,drafts,conflicts,hours) {
     return `<tr class="${hasCapacity ? '' : 'zero-capacity'} ${drafts[member.id] ? 'changed' : ''}"><th class="cg-person" scope="row"><span class="cg-name"><span class="avatar c${index%4}">${escape(initials(member.displayName))}</span><span><strong>${escape(member.displayName)}</strong></span>${capacityUndo(member.id,drafts)}</span></th><td class="cg-hours">${capacityHoursField(member,entry)}</td>${projectCells(member)}${capacityDayCells(member.id,member.displayName,days,entry.daysOff,teamOff)}</tr>${capacityNoteRow(member.id,drafts,conflicts,columns)}`;
   }).join('');
   const cols=`<colgroup><col class="cg-col-person"><col class="cg-col-hours">${projects.map(()=>'<col class="cg-col-project">').join('')}${days.map(()=>'<col class="cg-col-day">').join('')}</colgroup>`;
-  return `<div class="capacity-grid-wrap" tabindex="0" role="region" aria-label="Calendario de capacidad; desplázate horizontalmente para ver todos los días y proyectos"><table class="capacity-grid" style="--days:${days.length};--projects:${projects.length}">${cols}<thead>${head}</thead><tbody>${teamRow}${rows}</tbody></table></div>`;
+  return `<div class="capacity-grid-wrap" data-keep-scroll="capacity" tabindex="0" role="region" aria-label="Calendario de capacidad"><table class="capacity-grid" style="--days:${days.length};--projects:${projects.length}">${cols}<thead>${head}</thead><tbody>${teamRow}${rows}</tbody></table></div>`;
 }
 // Like coordinates, the person and the day of the cell under the pointer (or,
 // without it, the focused one) are marked in the headers.
@@ -1430,8 +1458,7 @@ function taskComments(item) {
 }
 const duplicateButton = item => `<button type="button" class="icon-button" data-action="duplicate" data-task="${item.id}" title="Duplicar con su mismo padre" aria-label="Duplicar #${item.id}">⧉</button>`;
 // Hour fields are edited on the card itself, with the names they have in Azure DevOps.
-function taskEstimates(item) {
-  const fields=estimateFields(state.workspace,item);
+function taskEstimates(item,fields) {
   const input=(field,label)=>label ? `<label class="task-field"><span title="${escape(label)} en Azure DevOps">${escape(label)}</span><input type="number" min="0" max="100000" step="0.25" inputmode="decimal" value="${item[field] ?? ''}" placeholder="—" data-task-field="${field}" data-task="${item.id}" data-focus="estimate:${item.id}:${field}" aria-label="${escape(label)} de #${item.id}"><small>h</small></label>` : '';
   const html=input('originalEstimate',fields.originalEstimate)+input('remainingWork',fields.remainingWork);
   return html ? `<div class="task-estimates">${html}</div>` : '';
@@ -1446,27 +1473,34 @@ function assigneeSelect(item) {
   const ws=state.workspace, outside=item.assignedTo && !ws.members.some(m=>key(m)===item.assignedTo);
   return `<select class="card-assignee" data-assign-task="${item.id}" aria-label="Responsable de #${item.id}"><option value="">Sin asignar</option>${ws.members.map(m=>`<option value="${escape(key(m))}" ${key(m)===item.assignedTo ? 'selected' : ''}>${escape(m.displayName)}</option>`).join('')}${outside ? `<option value="${escape(item.assignedTo)}" selected>${escape(item.assigneeName || item.assignedTo)}</option>` : ''}</select>`;
 }
+function missingEstimateLabel(item,{remainingWork}) {
+  if (item.remainingWork!=null || (!remainingWork && (item.originalEstimate!=null || item.points!=null))) return '';
+  return remainingWork ? 'Horas pendientes sin estimar' : 'Sin estimar';
+}
+const estimateIndicator=label=>label ? `<span class="estimate-missing" role="img" aria-label="${label}" title="${label}">!</span>` : '';
 function taskCard(item, inBacklog = false, next = null, assign = false) {
-  const estimates = taskEstimates(item);
-  const effort = estimates ? '' : item.points !== null ? `${number(item.points)} pts` : 'Sin estimar';
-  return `<article class="task-card ${item.modified ? 'modified' : ''} ${selectedTasks.has(item.id) ? 'selected' : ''}" draggable="${commentsOpen.has(item.id) ? 'false' : 'true'}" data-task="${item.id}" data-action="edit" data-focus="card:${item.id}" tabindex="0" role="button" aria-label="Editar #${item.id}: ${escape(item.title)}">
-    <div class="task-meta"><input type="checkbox" class="task-select" data-select-task="${item.id}" ${selectedTasks.has(item.id) ? 'checked' : ''} title="Seleccionar para comentar en varias a la vez" aria-label="Seleccionar #${item.id}"><span class="type-icon ${item.type === 'Bug' ? 'bug' : ''}">${item.type === 'Bug' ? '◆' : '▣'}</span><span>${taskId(item)}</span><span>· ${escape(item.type)}</span>${item.modified ? `<span class="pill changed">${pendingLabel(item)}</span>` : ''}<span class="card-actions">${commentButton(item)}${duplicateButton(item)}</span></div>
+  const fields=estimateFields(state.workspace,item), missing=missingEstimateLabel(item,fields);
+  const estimates = taskEstimates(item,fields);
+  const effort = !estimates && item.points!=null ? `${number(item.points)} pts` : '';
+  const tags=item.tags.slice(0,2).map(t=>`<span class="tag">${escape(t)}</span>`).join('')+(item.priority===1 ? '<span class="tag" style="background:#fceee3;color:#a6743e">P1</span>' : '');
+  return `<article class="task-card ${item.modified ? 'modified' : ''} ${selectedTasks.has(item.id) ? 'selected' : ''}" draggable="${commentsOpen.has(item.id) ? 'false' : 'true'}" data-task="${item.id}" data-action="edit" data-focus="card:${item.id}" tabindex="0" role="button" aria-label="Editar #${item.id}: ${escape(item.title)}" ${missing ? `aria-description="${missing}"` : ''}>
+    <div class="task-meta"><input type="checkbox" class="task-select" data-select-task="${item.id}" ${selectedTasks.has(item.id) ? 'checked' : ''} title="Seleccionar para comentar en varias a la vez" aria-label="Seleccionar #${item.id}"><span class="type-icon ${item.type === 'Bug' ? 'bug' : ''}">${item.type === 'Bug' ? '◆' : '▣'}</span><span>${taskId(item)}</span><span>· ${escape(item.type)}</span>${estimateIndicator(missing)}${item.modified ? `<span class="pill changed">${pendingLabel(item)}</span>` : ''}<span class="card-actions">${commentButton(item)}${duplicateButton(item)}</span></div>
     <p class="task-title">${item.project ? `<small class="pill">${escape(item.project)}</small> ` : ''}${escape(item.title)}</p>
-    <div class="task-footer"><div class="task-tags">${item.tags.slice(0,2).map(t=>`<span class="tag">${escape(t)}</span>`).join('')}${item.priority === 1 ? '<span class="tag" style="background:#fceee3;color:#a6743e">P1</span>' : ''}</div>${effort ? `<span class="effort">${effort}</span>` : ''}</div>
+    ${tags || effort ? `<div class="task-footer"><div class="task-tags">${tags}</div>${effort ? `<span class="effort">${effort}</span>` : ''}</div>` : ''}
     ${estimates}
     ${taskComments(item)}
     ${inBacklog && item.iterationPath !== state.workspace.settings.backlogIteration.path ? `<div class="local-note">${escape(iterationName(item.iterationPath))}</div>` : ''}
     ${next || assign ? `<div class="card-move">${assign ? assigneeSelect(item)+assignActiveButton(item) : ''}${next ? `<button type="button" class="button small" data-action="to-next-iteration" data-task="${item.id}">Pasar a ${escape(next.name)} →</button>` : ''}</div>` : ''}
   </article>`;
 }
-function planningPersonCard(member, allItems, index, iteration) {
+function planningPersonCard(member, allItems, iteration) {
   const owned=allItems.filter(item=>item.assignedTo===key(member)), shown=filtered(owned);
   const hours=owned.reduce((sum,item)=>sum+(item.remainingWork ?? 0),0);
-  const capacity=state.workspace.capacityHours[iteration.id]?.[member.id] ?? null;
-  const unknown=owned.filter(item=>item.canEstimateHours && item.remainingWork===null).length;
-  const percent=capacity ? Math.min(100,Math.round(hours/capacity*100)) : hours>0 ? 100 : 0;
+  const capacity=state.workspace.capacityHours[iteration.id][member.id];
+  const percent=Math.min(100,Math.round(hours/capacity*100));
+  const load=`${number(hours)} h asignadas de ${number(capacity)} h disponibles${hours>capacity ? ' · Capacidad superada' : ''}`;
   const active=activePlanningMember===key(member);
-  return `<button type="button" class="planning-person ${active ? 'active' : ''} ${capacity===0 ? 'no-capacity' : ''}" data-action="select-planning-person" data-member="${escape(key(member))}" data-drop="${escape(key(member))}" aria-pressed="${active}" aria-controls="plan-lanes"><span class="person"><span class="avatar c${index%4}">${escape(initials(member.displayName))}</span><span class="person-detail"><strong>${escape(member.displayName)}</strong><small>${backlogQuery.trim() ? `${shown.length} de ` : ''}${plural(owned.length,'tarea')}${capacity===0 ? ' · Sin capacidad' : ''}</small></span></span><span class="capacity-line ${capacity!==null && hours>capacity ? 'over' : ''}"><span>${number(hours)} h${unknown ? ` + ${unknown} sin estimar` : ''}</span><span>${capacity===null ? 'Sin capacidad definida' : `${number(capacity)} h disponibles`}</span></span><span class="capacity-track" role="meter" aria-label="Carga de ${escape(member.displayName)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-valuetext="${number(hours)} horas asignadas; capacidad ${capacity===null ? 'desconocida' : number(capacity)}"><span class="capacity-fill" style="--load:${percent}%"></span></span></button>`;
+  return `<button type="button" class="planning-person ${active ? 'active' : ''}" data-action="select-planning-person" data-member="${escape(key(member))}" data-drop="${escape(key(member))}" aria-pressed="${active}" aria-controls="plan-lanes" aria-description="${load}" title="${load}"><strong>${escape(member.displayName)}</strong><small>${backlogQuery.trim() ? `${shown.length} de ` : ''}${plural(owned.length,'tarea')}</small><span class="capacity-track ${hours>capacity ? 'over' : ''}" aria-hidden="true"><span class="capacity-fill" style="--load:${percent}%"></span></span></button>`;
 }
 function planningPeople(iteration=selected()) {
   const ws=state.workspace;
@@ -1536,8 +1570,8 @@ const outsidePlanningTasks=planned=>{
   return planned.filter(item=>item.assignedTo && !available.has(item.assignedTo));
 };
 function planPeople(iteration, planned) {
-  const outside=outsidePlanningTasks(planned), available=new Set(planningPeople(iteration).map(key));
-  return state.workspace.members.map((member,index)=>available.has(key(member)) ? planningPersonCard(member,planned,index,iteration) : '').join('')+(outside.length ? `<button type="button" class="planning-person ${activePlanningMember===outsidePlanningMember ? 'active' : ''}" data-action="select-planning-person" data-member="${outsidePlanningMember}" aria-pressed="${activePlanningMember===outsidePlanningMember}" aria-controls="plan-lanes"><span class="person"><span class="avatar">…</span><span class="person-detail"><strong>Fuera del reparto</strong><small>${plural(outside.length,'tarea')}</small></span></span></button>` : '');
+  const outside=outsidePlanningTasks(planned);
+  return planningPeople(iteration).map(member=>planningPersonCard(member,planned,iteration)).join('')+(outside.length ? `<button type="button" class="planning-person ${activePlanningMember===outsidePlanningMember ? 'active' : ''}" data-action="select-planning-person" data-member="${outsidePlanningMember}" aria-pressed="${activePlanningMember===outsidePlanningMember}" aria-controls="plan-lanes"><strong>Fuera del reparto</strong><small>${plural(outside.length,'tarea')}</small></button>` : '');
 }
 function planLanes(iteration, planned) {
   const member=activePlanningPerson(), outside=activePlanningMember===outsidePlanningMember;
@@ -2809,8 +2843,8 @@ const actions = {
     render();$(`[data-import-rule="${index}"]`)?.focus({preventScroll:true});
   },
   'refresh-section':el=>refreshPlanningSection(el.dataset.section),
-  'new-iteration':()=>{openNewIteration();render();$('#new-iteration-form [name="startDate"]')?.focus();},
-  'cancel-new-iteration':()=>{newIteration=null;render();$('[data-action="new-iteration"]')?.focus();},
+  'new-iteration':el=>{openNewIteration(el.dataset);render();$('#new-iteration-form [name="startDate"]')?.focus();},
+  'cancel-new-iteration':()=>{newIteration=null;render();$('.iteration-new[data-action="new-iteration"]')?.focus();},
   'iteration-token':el=>{
     const input=(namingFocus && $(`[data-naming="${CSS.escape(namingFocus)}"]`)) || $('[data-naming]'), start=input.selectionStart ?? input.value.length, end=input.selectionEnd ?? start;
     input.setRangeText(el.dataset.token,start,end,'end');namingInput(input);

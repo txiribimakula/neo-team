@@ -67,6 +67,44 @@ test('the example data adds the iteration to the local copy', () => {
 
 const project = (id, iterations, items = []) => ({ mode: 'azure', config: { organization: 'org', project: id, team: 'Team' }, settings: { backlogIteration: { path: id } }, iterations, projectIterations: structuredClone(iterations), members: [], items, drafts: {}, capacities: {} });
 
+test('completing a shared iteration keeps matching dates under other names and retries only missing projects', async () => {
+  const startDate = '2026-11-09', finishDate = '2026-11-20';
+  const a = project('A', [iteration('a', 'Nombre del equipo A', startDate, finishDate, 'A\\Nombre del equipo A')]);
+  // A naming collision in an already covered project does not affect the missing ones.
+  a.projectIterations.push(iteration('a-old', 'Común', '2026-10-26', '2026-11-06', 'A\\Común'));
+  const b = project('B', []), c = project('C', []);
+  const bIteration = iteration('b', 'Común', startDate, finishDate, 'B\\Común');
+  b.projectIterations.push(bIteration); // The node exists, but it still needs to be added to the team.
+  const workspace = mergeProjects(mergeProjects(a, b), c);
+  const input = { template: 'Común', startDate, finishDate };
+  const plan = iterationPlan(workspace, input);
+  assert.deepEqual(plan.sources.map(({ name, exists }) => [name, exists]), [['Nombre del equipo A', true], ['Común', false], ['Común', false]]);
+
+  const calls = [], remote = new Map([['A', a.iterations], ['B', []], ['C', []]]);
+  let blocked = true;
+  const azure = {
+    open: async () => {},
+    createIteration: async ({ project }, { name }) => {
+      calls.push(project);
+      if (project==='C' && blocked) throw new Error('Sin permiso');
+      remote.set(project, [project==='B' ? bIteration : iteration('c', name, startDate, finishDate, `C\\${name}`)]);
+    },
+    import: async ({ project }, report, rules, { snapshot }) => ({ ...snapshot, iterations: remote.get(project) }),
+  };
+  let partial;
+  await assert.rejects(createIteration(workspace, plan, azure, []), error => {
+    partial = error.workspace;
+    return /C: Sin permiso/.test(error.message);
+  });
+  assert.deepEqual(partial.sources.map(source => source.iterations.length), [1, 1, 0]);
+
+  blocked = false;
+  const next = await createIteration(partial, iterationPlan(partial, input), azure, []);
+  assert.deepEqual(calls, ['B', 'C', 'C']);
+  assert.deepEqual(Object.values(next.iterations[0].sourceIterations), ['a', 'b', 'c']);
+  assert.ok(iterationPlan(next, input).sources.every(({ exists }) => exists));
+});
+
 test('the counting number is the one that grows by one and does not repeat a date', () => {
   const list = [iteration('a', 'Sprint 24 · S42', '2026-10-12', '2026-10-23'), iteration('b', 'Sprint 25 · S44', '2026-10-26', '2026-11-06'), iteration('c', 'Hardening', '2026-11-09', '2026-11-20')];
   assert.deepEqual([...sequence(list).numbers], [['a', 24], ['b', 25], ['c', 26]], 'an iteration without it follows the previous one');

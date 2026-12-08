@@ -998,11 +998,23 @@ const server = http.createServer(async (req, res) => {
           // The name and the dates are checked before anything is sent to Azure.
           let plan;
           try { plan=iterationPlan(store.data[store.data.mode],input); } catch(error) { throw fail(error.message); }
+          const projects=plan.sources.filter(entry=>!entry.exists).map(({source})=>source.config.project);
+          if(!projects.length) return json(res,{result:{projects},state:publicState({operationComplete:true})});
           let workspace;
           if(store.data.mode==='demo') { workspace=structuredClone(store.data.demo); addDemoIteration(workspace,plan); }
-          else workspace=await createIteration(store.data.azure,plan,azure,store.data.stateRules ?? [],progress=>{operation={...operation,...progress,step:null,updatedAt:Date.now()};});
+          else {
+            try {
+              workspace=await createIteration(store.data.azure,plan,azure,store.data.stateRules ?? [],progress=>{operation={...operation,...progress,step:null,updatedAt:Date.now()};});
+            } catch(error) {
+              if(error.workspace) {
+                await store.save({...store.data,azure:error.workspace});planner.review=null;
+              }
+              throw error;
+            }
+          }
           const data=withTemplates(structuredClone(store.data),plan.templates);data[data.mode]=workspace;
           step('Guardando la copia local…');await store.save(data);planner.review=null;
+          return json(res,{result:{projects},state:publicState({operationComplete:true})});
         } else if(path==='/api/timeline') {
           // Local plans of the current mode; they never reach Azure DevOps.
           const data=structuredClone(store.data), list=data.timelines?.[data.mode] ?? [];

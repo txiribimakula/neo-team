@@ -341,7 +341,14 @@ textarea:focus-visible{outline:3px solid #82b74a;outline-offset:2px}textarea:dis
 @media(max-width:740px){.planning-periods{display:flex}.planning-periods button{flex:1}}
 .capacity-notice{margin:0 0 18px}.capacity-notice .inline-error{margin:8px 0 0}
 /* Capacity grid: one row per person, one column per working day, the team row first. */
-.capacity-grid-wrap{overflow-x:auto;background:white;border:1px solid var(--line);border-radius:14px;margin-top:0;scrollbar-width:thin}
+.app-shell:has(.capacity-grid-wrap){height:100dvh;min-height:0}
+.workspace:has(.capacity-grid-wrap){min-height:0}
+#app:has(.capacity-grid-wrap){display:flex;flex-direction:column;min-height:0;overflow:auto}
+#app:has(.capacity-grid-wrap)>:not(#planning-view){flex:none}
+#planning-view:has(.capacity-grid-wrap){display:flex;flex:1;min-height:min(150px,30dvh)}
+.capacity-step:has(.capacity-grid-wrap){flex:1;min-width:0}
+.capacity-step>.local-note{flex:none}
+.capacity-grid-wrap{min-height:0;overflow:auto;overscroll-behavior:contain;background:white;border:1px solid var(--line);border-radius:14px;margin-top:0;scrollbar-width:thin}
 .capacity-grid{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}
 .capacity-grid th,.capacity-grid td{padding:8px 4px;border-top:1px solid #edf0ec;background:white;text-align:center;vertical-align:middle;letter-spacing:0}
 .capacity-grid thead th{border-top:0;background:#f9fbf8;color:var(--muted);font-weight:600;font-size:12px;padding:10px 4px;position:sticky;top:0;z-index:2}
@@ -897,7 +904,10 @@ button.tp-cell:hover{border-color:#91ad81;background:#f6faf3}
 .iteration-tokens button:hover{border-color:var(--kind);color:var(--kind-text)}
 .iteration-dates{display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
 .iteration-new .iteration-error{color:#a33b2b;margin-top:0}
-.iteration-new-actions{display:flex;gap:6px;margin-top:4px}
+.iteration-new-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.iteration-scope:empty{display:none}
+.iteration-project-option{display:flex;flex-direction:column;gap:6px;min-width:0}
+.iteration-project-option>.iteration-option{flex:1}
 
 /* Planning actions sit beside the section name in the top bar. */
 .topbar{height:auto;min-height:58px;flex-wrap:wrap;padding-top:10px;padding-bottom:10px}
@@ -909,32 +919,37 @@ button.tp-cell:hover{border-color:#91ad81;background:#f6faf3}
 
 /* The backlog fills the left column; compact people cards head the right one. */
 .current-plan{display:flex;flex-direction:column;gap:16px;min-width:0}
-.planning-team-column{display:flex;flex-direction:column;gap:12px}
+.planning-team-column{display:flex;flex-direction:column;gap:9px}
 .planning-team-column>.section-heading{margin:0}
-.planning-people{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(170px,100%),1fr));gap:8px}
-.planning-person{display:block;min-width:0;text-align:left;border:1px solid var(--line);border-radius:9px;padding:9px 10px;background:white;color:var(--ink);transition:border-color .15s,background .15s}
+.planning-people{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(128px,100%),1fr));gap:6px}
+.planning-person{display:flex;flex-direction:column;gap:2px;min-width:0;text-align:left;border:1px solid var(--line);border-radius:7px;padding:6px 8px;background:white;color:var(--ink);transition:border-color .15s,background .15s}
 .planning-person:hover{border-color:#91ad81;background:#f9fcf6}
 .planning-person.active{border-color:var(--green);background:#f1f7e9;box-shadow:inset 0 0 0 1px var(--green)}
-.planning-person .person{gap:7px}
-.planning-person .avatar{width:26px;height:26px;font-size:10px}
-.planning-person .person-detail{display:flex;flex-direction:column;gap:2px}
-.planning-person .person-detail strong{font-size:13px;line-height:1.25;overflow-wrap:anywhere}
-.planning-person .person-detail small{color:var(--muted);font-size:11px}
-.planning-person .capacity-line{margin:6px 0 4px;gap:4px;flex-wrap:wrap;font-size:11px}
-.planning-person .capacity-track,.planning-person .capacity-fill{display:block}
-.planning-person .capacity-track{height:3px}
-.planning-person.no-capacity{border-style:dashed}
+.planning-person strong{font-size:13px;line-height:1.25;overflow-wrap:anywhere}
+.planning-person small{color:var(--muted);font-size:11px;line-height:1.25}
+.planning-person .capacity-track{width:100%;height:4px;flex:none;margin-top:auto}
+.planning-person .capacity-fill{display:block}
+.planning-person .capacity-track.over{background:#f8e1de}
+.planning-person .capacity-track.over .capacity-fill{background:#ba5146}
 .planning-person.drop-active{background:#e4f2d3;border-color:var(--green);outline:2px dashed var(--green);outline-offset:2px}
 .planning-person-empty{min-height:240px}
 .planning-person-empty h2{font-size:20px}
 .planning-person-tasks .section-heading h2{font-size:18px}
-.planning-task-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px;align-items:start}
-.planning-task-grid>.task-card{margin:0}
+.planning-person-tasks .member-header{padding:9px 12px}
+.planning-task-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr));gap:8px;align-items:start;padding:9px}
+.planning-task-grid>.task-card{margin:0;min-height:0;padding:8px 10px}
+.planning-task-grid .task-meta{font-size:11px;gap:5px;margin-bottom:4px;flex-wrap:wrap}
+.planning-task-grid .task-title{margin-bottom:5px}
+.planning-task-grid .task-estimates{gap:6px;margin-top:6px;padding-top:5px}
+.planning-task-grid .card-move{gap:6px;margin-top:6px}
+.planning-task-grid .card-move .card-assignee{flex-basis:100px;padding:4px 6px}
+.planning-task-grid .card-move .button{padding:4px 7px;font-size:12px}
+.estimate-missing{display:inline-grid;place-items:center;flex:none;width:14px;height:14px;border:1px solid #d5ab58;border-radius:50%;background:#fff1cf;color:#765016;font:800 10px/1 'DM Sans',sans-serif}
 .planning-task-grid>.drop-hint{grid-column:1/-1}
 .board.short-columns .backlog .hierarchy-branch>summary{position:static}
 .board.short-columns .backlog .hierarchy-leaf{scroll-margin-top:10px}
 .assign-active{white-space:normal;text-align:center;flex-shrink:0}
-@media(max-width:740px){.planning-people{grid-template-columns:repeat(2,minmax(0,1fr))}.planning-person .person{align-items:flex-start}.assign-active{flex-basis:100%}}
+@media(max-width:740px){.assign-active{flex-basis:100%}}
 
 /* The name criterion of each project, with what it gives to the previous, current and next iterations. */
 .iteration-naming{display:flex;flex-direction:column;gap:12px;background:white;border:1px solid var(--line);border-radius:12px;padding:16px 18px}
