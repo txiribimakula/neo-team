@@ -341,14 +341,7 @@ textarea:focus-visible{outline:3px solid #82b74a;outline-offset:2px}textarea:dis
 @media(max-width:740px){.planning-periods{display:flex}.planning-periods button{flex:1}}
 .capacity-notice{margin:0 0 18px}.capacity-notice .inline-error{margin:8px 0 0}
 /* Capacity grid: one row per person, one column per working day, the team row first. */
-.app-shell:has(.capacity-grid-wrap){height:100dvh;min-height:0}
-.workspace:has(.capacity-grid-wrap){min-height:0}
-#app:has(.capacity-grid-wrap){display:flex;flex-direction:column;min-height:0;overflow:auto}
-#app:has(.capacity-grid-wrap)>:not(#planning-view){flex:none}
-#planning-view:has(.capacity-grid-wrap){display:flex;flex:1;min-height:min(150px,30dvh)}
-.capacity-step:has(.capacity-grid-wrap){flex:1;min-width:0}
-.capacity-step>.local-note{flex:none}
-.capacity-grid-wrap{min-height:0;overflow:auto;overscroll-behavior:contain;background:white;border:1px solid var(--line);border-radius:14px;margin-top:0;scrollbar-width:thin}
+.capacity-grid-wrap{overflow:auto;overscroll-behavior:contain;background:white;border:1px solid var(--line);border-radius:14px;margin-top:0;scrollbar-width:thin}
 .capacity-grid{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}
 .capacity-grid th,.capacity-grid td{padding:8px 4px;border-top:1px solid #edf0ec;background:white;text-align:center;vertical-align:middle;letter-spacing:0}
 .capacity-grid thead th{border-top:0;background:#f9fbf8;color:var(--muted);font-weight:600;font-size:12px;padding:10px 4px;position:sticky;top:0;z-index:2}

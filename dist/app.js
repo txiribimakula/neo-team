@@ -749,7 +749,16 @@ function assistantOutput(ui) {
 let assistantModels=null;
 function assistantChoice() {
   // Only the selectors are redrawn, so whoever is typing the prompt keeps writing.
-  if (state.mode!=='demo' && !prUi.copilot && !assistantModels && !state.busy) assistantModels=send('/api/copilot-status',{}).then(({response,data})=>{ if (response?.ok && data.copilot && !prUi.copilot) { prUi.copilot=data.copilot; const box=$('[data-ai-choice="assistant"]'); if (box) box.outerHTML=assistantChoice(); } }).catch(()=>{});
+  if (state.mode!=='demo' && !prUi.copilot && !assistantModels && !state.busy) {
+    assistantModels=send('/api/copilot-status',{}).then(({response,data})=>{
+      if (!response?.ok || !data.copilot || prUi.copilot) return;
+      prUi.copilot=data.copilot;
+      const box=$('[data-ai-choice="assistant"]');
+      if (!box) return;
+      box.outerHTML=assistantChoice();
+      fitCapacityGrid();
+    }).catch(()=>{});
+  }
   return aiChoice({ attrs:'data-ai-choice="assistant"', models:prUi.copilot?.models ?? [], model:state.assistantModel ?? '', effort:state.assistantEffort ?? '', automatic:prUi.copilot?.defaultModel ?? null, name:'de la IA de esta pestaña', disabled:state.mode==='demo' });
 }
 function assistantView() {
@@ -758,7 +767,10 @@ function assistantView() {
   return `<section class="assistant" aria-label="IA de esta pestaña"><form id="assistant-form" class="assistant-form" data-tab="${tab}"><span class="assistant-mark" aria-hidden="true">✦</span><input id="assistant-prompt" name="prompt" maxlength="2000" autocomplete="off" placeholder="${escape(ASSISTANT_HINTS[tab])}" aria-label="Petición a la IA, solo sobre esta pestaña" value="${escape(ui.draft)}" ${ui.running ? 'disabled' : ''}>${assistantChoice()}<button type="submit" class="button small primary" ${ui.running ? 'disabled' : ''} title="Solo cambia esta pestaña y en local: los cambios quedan pendientes de sincronizar">Pedir</button></form><div id="assistant-output">${assistantOutput(ui)}</div></section>`;
 }
 function updateAssistant(which) {
-  if (tab===which && $('#assistant-output')) $('#assistant-output').innerHTML=assistantOutput(assistantOf(which));
+  if (tab===which && $('#assistant-output')) {
+    $('#assistant-output').innerHTML=assistantOutput(assistantOf(which));
+    fitCapacityGrid();
+  }
 }
 async function askAssistant(form) {
   const which=form.dataset.tab, ui=assistantOf(which), prompt=ui.draft.trim();
@@ -1310,6 +1322,21 @@ function capacityView() {
     ${ws.sources ? '<p class="local-note">Las horas diarias por proyecto se calculan automáticamente según el porcentaje de horas pendientes de las tareas asignadas a cada persona en esta iteración. Sin horas estimadas, la capacidad queda sin repartir.</p>' : ''}
   </section>`;
 }
+function fitCapacityGrid() {
+  const grid=$('.capacity-grid-wrap');
+  if (!grid) return;
+  const app=$('#app'), bounds=grid.getBoundingClientRect();
+  const top=bounds.top+window.scrollY;
+  const belowGrid=app.lastElementChild.getBoundingClientRect().bottom-bounds.bottom+parseFloat(getComputedStyle(app).paddingBottom);
+  const height=Math.floor(document.documentElement.clientHeight-top-belowGrid);
+  // Wrapped controls and long notices can leave too little room for a usable grid.
+  grid.style.maxHeight=`${Math.max(120,height)}px`;
+}
+window.addEventListener('resize',fitCapacityGrid);
+document.fonts?.ready.then(fitCapacityGrid);
+document.addEventListener('toggle',event=>{
+  if (event.target.matches?.('#app > .import-notices')) fitCapacityGrid();
+},true);
 // 'change' fires before focus moves on: wait for it to land on the next control.
 const settledFocus = () => new Promise(resolve => setTimeout(resolve, 0));
 // A field reached again after a redraw is selected, as when tabbing into it, so
@@ -1675,6 +1702,7 @@ function render() {
   $('#app').innerHTML=`${stepTabs()}
   <div id="planning-view">${stepView()}</div>
   ${ws.warnings.length ? `<details class="import-notices"><summary>${ws.warnings.length} avisos de importación</summary>${ws.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}</details>` : ''}`;
+  fitCapacityGrid();
   if(gridScroll && $('.capacity-grid-wrap')) $('.capacity-grid-wrap').scrollLeft=gridScroll;
   restoreScrolls(scrolls);
   fitBoardColumns();
