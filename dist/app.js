@@ -1221,7 +1221,6 @@ function toggleDay(ranges, day) {
   for(const r of sorted){const last=merged.at(-1);if(last && r.start<=nextDay(last.end))last.end=last.end>r.end ? last.end : r.end;else merged.push({...r});}
   return merged;
 }
-let capacityOrder=null;
 function capacityGrid(ws,iteration,drafts,conflicts,hours) {
   const projects=ws.sources ?? (ws.config?.project ? [{id:'',config:ws.config}] : []);
   const dailyNumber=new Intl.NumberFormat('es',{maximumFractionDigits:2});
@@ -1245,20 +1244,12 @@ function capacityGrid(ws,iteration,drafts,conflicts,hours) {
   if (!days.length) return '<p class="notice warning">La iteración no tiene fechas definidas. Añade fechas en Azure DevOps para gestionar los días libres.</p>';
   const head=`<tr><th class="cg-person" scope="col">${capacityHistoryButtons(iteration.id)}</th><th class="cg-hours" scope="col">h / día</th>${projects.map(source=>`<th class="cg-project" scope="col">${escape(source.config.project)}<small>h / día</small></th>`).join('')}${days.map((day,index)=>`<th class="cg-day ${weekStart(day,index,days) ? 'week-start' : ''}" scope="col"><span>${weekdayLetter(day)}</span>${Number(day.slice(8))}</th>`).join('')}</tr>`;
   const teamRow=`<tr class="cg-team ${drafts.team ? 'changed' : ''}"><th class="cg-person" scope="row"><span class="cg-name"><span class="cg-team-icon" aria-hidden="true">☀</span><span><strong>Todos</strong></span>${capacityUndo('team',drafts)}</span></th><td class="cg-hours"></td>${projectTotals}${capacityDayCells('team','Todos',days,teamOff,teamOff)}</tr>${capacityNoteRow('team',drafts,conflicts,columns)}`;
-  // Available people first; then those off every day, those with 0 h and, last,
-  // those without capacity in Azure. Everyone without hours is dimmed.
-  const rank=member=>{
-    const total=hours[member.id], entry=capacityOf(iteration.id,member.id);
-    if (total==null || !entry.activities.length) return 3;
-    if (total>0) return 0;
-    return capacityBreakdown(member.id,entry).daily>0 ? 1 : 2;
-  };
-  // The order is fixed on entering the step: editing never moves a row.
-  const orderKey=`${state.mode}|${iteration.id}|${ws.members.map(m=>m.id).join(',')}`;
-  if (capacityOrder?.key!==orderKey) capacityOrder={key:orderKey,ids:ws.members.map((member,index)=>({id:member.id,index,rank:rank(member)})).sort((a,b)=>a.rank-b.rank || a.index-b.index).map(p=>p.id)};
-  const rows=capacityOrder.ids.map(id=>ws.members.findIndex(m=>m.id===id)).filter(index=>index>=0).map(index=>({member:ws.members[index],index,rank:rank(ws.members[index])})).map(({member,index,rank})=>{
+  const members=ws.members.map((member,index)=>({member,index}))
+    .sort((a,b)=>a.member.displayName.localeCompare(b.member.displayName,'es'));
+  const rows=members.map(({member,index})=>{
     const entry=capacityOf(iteration.id,member.id);
-    return `<tr class="${rank ? 'zero-capacity' : ''} ${drafts[member.id] ? 'changed' : ''}"><th class="cg-person" scope="row"><span class="cg-name"><span class="avatar c${index%4}">${escape(initials(member.displayName))}</span><span><strong>${escape(member.displayName)}</strong></span>${capacityUndo(member.id,drafts)}</span></th><td class="cg-hours">${capacityHoursField(member,entry)}</td>${projectCells(member)}${capacityDayCells(member.id,member.displayName,days,entry.daysOff,teamOff)}</tr>${capacityNoteRow(member.id,drafts,conflicts,columns)}`;
+    const hasCapacity=hours[member.id]>0 && entry.activities.length>0;
+    return `<tr class="${hasCapacity ? '' : 'zero-capacity'} ${drafts[member.id] ? 'changed' : ''}"><th class="cg-person" scope="row"><span class="cg-name"><span class="avatar c${index%4}">${escape(initials(member.displayName))}</span><span><strong>${escape(member.displayName)}</strong></span>${capacityUndo(member.id,drafts)}</span></th><td class="cg-hours">${capacityHoursField(member,entry)}</td>${projectCells(member)}${capacityDayCells(member.id,member.displayName,days,entry.daysOff,teamOff)}</tr>${capacityNoteRow(member.id,drafts,conflicts,columns)}`;
   }).join('');
   const cols=`<colgroup><col class="cg-col-person"><col class="cg-col-hours">${projects.map(()=>'<col class="cg-col-project">').join('')}${days.map(()=>'<col class="cg-col-day">').join('')}</colgroup>`;
   return `<div class="capacity-grid-wrap" tabindex="0" role="region" aria-label="Calendario de capacidad; desplázate horizontalmente para ver todos los días y proyectos"><table class="capacity-grid" style="--days:${days.length};--projects:${projects.length}">${cols}<thead>${head}</thead><tbody>${teamRow}${rows}</tbody></table></div>`;
@@ -2882,7 +2873,7 @@ const actions = {
   'assign-active':async el=>{const member=activePlanningPerson();if(member)await assignToPlanningPerson(Number(el.dataset.task),key(member));},
   'expand-tree': el=>{collapsed.clear();updatePlanningView();if(el.classList.contains('backlog-fold'))$('.backlog-fold[data-action="expand-tree"]')?.focus({preventScroll:true});},
   'collapse-tree': el=>{state.workspace.effectiveItems.filter(i=>!isExecutable(i)).forEach(i=>collapsed.add(i.id));updatePlanningView();if(el.classList.contains('backlog-fold'))$('.backlog-fold[data-action="collapse-tree"]')?.focus({preventScroll:true});},
-  tab: el=>{if(el.dataset.tab==='changes'){reviewChanges();return;}tab=el.dataset.tab;if(tab==='capacity')capacityOrder=null;if(tab==='planning'){previousShown=null;activePlanningMember=null;}changesUi={...changesUi,notice:'',error:'',confirmAll:false};render();},
+  tab: el=>{if(el.dataset.tab==='changes'){reviewChanges();return;}tab=el.dataset.tab;if(tab==='planning'){previousShown=null;activePlanningMember=null;}changesUi={...changesUi,notice:'',error:'',confirmAll:false};render();},
   review: reviewChanges, sync:synchronize, 'close-sync':closeSyncPanel,
   'retry-review':()=>{changesUi.error='';render();},
   'discard-all':()=>{changesUi.confirmAll=true;render();},
