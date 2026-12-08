@@ -38,6 +38,13 @@ function nameReader(template) {
   };
 }
 const fullDates = i => valid(day(i.attributes?.startDate)) && valid(day(i.attributes?.finishDate)) && !datesProblem(day(i.attributes.startDate), day(i.attributes.finishDate));
+const projectCalendar = source => source.projectIterations ?? source.iterations;
+
+export function projectDateProposals(source, sources, template) {
+  const iterations = projectCalendar(source);
+  const hasReferences = iterations.some(i => fullDates(i) && !i.hasChildren && !iterations.some(child => child !== i && child.path?.startsWith(`${i.path}\\`)));
+  return inferIterationDates(iterations, template, hasReferences ? iterations : sources.flatMap(projectCalendar));
+}
 
 export function inferIterationDates(iterations, template, references = iterations) {
   const read = nameReader(template), weekYear = usesWeekYear(template);
@@ -61,12 +68,12 @@ export function inferIterationDates(iterations, template, references = iteration
     if ((existingStart && !valid(existingStart)) || (existingFinish && !valid(existingFinish)) || (existingStart && existingFinish)) { fail('Hay fechas existentes incoherentes. Revísalas por separado; esta propuesta no las sustituye.'); continue; }
     const parsed = read(i);
     if (!parsed || !parsed.values.length) { fail('El nombre no permite deducir fechas con el patrón global. Debe incluir año y semanas, una fecha o un contador con referencias fechadas.'); continue; }
-    if (durations.length !== 1) { fail(anchors.length ? 'Las iteraciones fechadas tienen duraciones distintas; no se puede deducir un tramo único.' : 'Faltan iteraciones fechadas de referencia para deducir la duración y los días del tramo.'); continue; }
+    if (!durations.length) { fail('Faltan iteraciones fechadas de referencia para deducir la duración y los días del tramo.'); continue; }
     let starts = [], basis = '';
     if (parsed.counter !== undefined && Number.isInteger(cadence) && cadence > 0) {
       const offset = (parsed.counter - first.parsed.counter) * cadence;
       const timestamp = instant(day(first.i.attributes.startDate)) + offset * DAY;
-      if (!Number.isFinite(timestamp) || timestamp < instant('0001-01-01') || timestamp > instant('9999-12-31') - durations[0] * DAY) { fail('El contador produciría fechas fuera del calendario admitido; revisa el nombre.'); continue; }
+      if (!Number.isFinite(timestamp) || timestamp < instant('0001-01-01') || timestamp > instant('9999-12-31')) { fail('El contador produciría fechas fuera del calendario admitido; revisa el nombre.'); continue; }
       starts = [addDays(day(first.i.attributes.startDate), offset)];
       basis = `Contador ${parsed.counter}, cadencia de ${cadence} días y referencia «${first.i.name}» (${day(first.i.attributes.startDate)}).`;
     } else {
@@ -86,19 +93,32 @@ export function inferIterationDates(iterations, template, references = iteration
       const exactDay = parsed.values.some(t => t.kind.startsWith('d'));
       if (!exactDay && weekdays.length !== 1) { fail('Las referencias empiezan en distintos días de la semana; no hay un inicio único para este nombre.'); continue; }
       for (let date = begin; date <= end; date = addDays(date, 1)) {
-        if ((exactDay || new Date(instant(date)).getUTCDay() === weekdays[0]) && parsed.matches(date, addDays(date, durations[0]))) starts.push(date);
+        if (exactDay || new Date(instant(date)).getUTCDay() === weekdays[0]) starts.push(date);
+        if (date === end) break;
       }
       basis ||= 'Año y calendario del nombre, con el día de inicio y la duración de las referencias fechadas.';
     }
-    starts = starts.filter(start => {
-      const finish = addDays(start, durations[0]);
-      return (!existingStart || start === existingStart) && (!existingFinish || finish === existingFinish) && parsed.matches(start, finish);
-    });
-    if (starts.length !== 1) { fail(starts.length ? 'Hay varios tramos posibles para este nombre. Añade el año o una referencia que permita distinguirlos.' : 'El nombre, las fechas existentes y las referencias no permiten obtener un tramo compatible.'); continue; }
-    const startDate = starts[0], finishDate = addDays(startDate, durations[0]);
+    const candidates = [];
+    for (const start of starts) {
+      if (existingStart && start !== existingStart) continue;
+      for (const duration of durations) {
+        if (instant(start) + duration * DAY > instant('9999-12-31')) continue;
+        const finish = addDays(start, duration);
+        if ((!existingFinish || finish === existingFinish) && parsed.matches(start, finish)) candidates.push({ startDate: start, finishDate: finish, duration });
+      }
+      if (candidates.length > 1) break;
+    }
+    if (!candidates.length) { fail('El nombre, las fechas existentes y las referencias no permiten obtener un tramo compatible.'); continue; }
+    if (candidates.length > 1) {
+      fail(candidates.some(candidate => candidate.duration !== candidates[0].duration)
+        ? 'Las duraciones distintas de las referencias permiten varios tramos para este nombre.'
+        : 'Hay varios tramos posibles para este nombre. Añade el año o una referencia que permita distinguirlos.');
+      continue;
+    }
+    const { startDate, finishDate, duration } = candidates[0];
     const clash = anchors.find(a => a.path?.split('\\')[0] === i.path?.split('\\')[0] && day(a.attributes.startDate) <= finishDate && startDate <= day(a.attributes.finishDate));
     result.set(i.id, { status: clash ? 'conflict' : 'proposed', startDate, finishDate,
-      explanation: `${basis} Duración: ${durations[0] + 1} días naturales. ${clash ? `Se solapa con «${clash.name}»; revisa el conflicto.` : 'Revisa la propuesta antes de asignar fechas.'} Las fechas existentes se conservan; no se guarda ningún cambio.` });
+      explanation: `${basis} Duración: ${duration + 1} días naturales. ${clash ? `Se solapa con «${clash.name}»; revisa el conflicto.` : 'Revisa la propuesta antes de asignar fechas.'}` });
   }
   const project = i => String(i.path ?? '').split('\\')[0].toLowerCase();
   for (const i of iterations) {

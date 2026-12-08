@@ -4,6 +4,7 @@
 import { sprintName, nameProblem, datesProblem, overlapping, latestIteration, renamePlan, relativePath, folderOf, leafOf, placeName, globalNumbers, calendarTemplate } from '../dist/sprint-name.js';
 import { sourcesOf } from './multi-project.js';
 import { refreshSection } from './refresh.js';
+import { projectDateProposals } from '../dist/iteration-dates.js';
 
 const day = value => String(value ?? '').slice(0, 10);
 const sameDates = (iteration, startDate, finishDate) => day(iteration.attributes?.startDate) === startDate && day(iteration.attributes?.finishDate) === finishDate;
@@ -150,20 +151,67 @@ export function renameLocally(workspace, done) {
 // it again continues with the rest.
 export async function renameIterations(workspace, plan, azure, rules, report = () => {}) {
   const done = [], total = plan.sources.reduce((sum, s) => sum + s.renames.length, 0);
-  let failure = null;
+  let failure = null, attempted = false;
   try {
-    for (const { source, renames } of plan.sources) for (const rename of renames) {
-      report({ phase: 'iterations', message: `${source.config.project} (${done.length + 1}/${total}) · «${rename.from}» → «${rename.to}»…` });
-      await azure.open(source.config);
-      await azure.renameIteration(source.config, { id: rename.id, path: rename.from, parentPath: folderOf(rename.to), name: leafOf(rename.to) });
-      done.push({ source, rename });
+    for (const { source, renames } of plan.sources) {
+      const byId = new Map((source.projectIterations ?? source.iterations).map(i => [i.id, i]));
+      for (const rename of renames) {
+        report({ phase: 'iterations', message: `${source.config.project} (${done.length + 1}/${total}) · «${rename.from}» → «${rename.to}»…` });
+        const { startDate, finishDate } = byId.get(rename.id).attributes;
+        await azure.open(source.config);
+        attempted = true;
+        await azure.renameIteration(source.config, { id: rename.id, path: rename.from, parentPath: folderOf(rename.to), name: leafOf(rename.to), dates: { startDate, finishDate } });
+        done.push({ source, rename });
+      }
     }
   } catch (error) { failure = error; }
   let next = renameLocally(structuredClone(workspace), done);
-  if (done.length) {
+  if (attempted) {
     try { next = await refreshSection(next, 'iterations', azure, rules, report); }
     catch (error) { failure ??= Object.assign(new Error(`Las iteraciones se han renombrado, pero no se pudieron leer de nuevo: ${error.message} Actualiza las iteraciones.`), { status: error.status }); }
   }
   if (failure && done.length < total) failure.message = `Se renombraron ${done.length} de ${total}. ${failure.message} Vuelve a aplicar el criterio para terminar.`;
   return { workspace: next, done: done.length, failure };
+}
+
+export function iterationDateRecoveryPlan(workspace, input) {
+  if (workspace?.mode !== 'azure') throw new Error('Importa un equipo de Azure DevOps primero.');
+  const projectScope = input.scope === 'project';
+  const sources = sourcesOf(workspace), source = renameSources(workspace, { kind: 'project', project: input.project })[0];
+  const iterations = projectScope ? source.projectIterations : source.projectIterations.filter(i => i.id === input.iterationId);
+  if (!iterations.length) throw new Error('No se encontró la iteración en el histórico.');
+  const template = templatesFor(workspace, input)[source.id];
+  if (!template) throw new Error('Escribe el patrón de nombres.');
+  const proposals = projectDateProposals(source, sources, template), changes = [];
+  for (const iteration of iterations) {
+    const proposal = proposals.get(iteration.id);
+    if (proposal?.status === 'proposed') changes.push({ iteration, proposal });
+    else if (!projectScope) throw new Error(proposal?.explanation ?? 'La iteración ya tiene fechas válidas.');
+  }
+  if (!changes.length) throw new Error('No hay propuestas de fechas que se puedan aplicar en este proyecto.');
+  return { source, changes };
+}
+
+export async function restoreIterationDates(workspace, plan, azure, rules, report = () => {}) {
+  const { source, changes } = plan;
+  await azure.open(source.config);
+  const next = structuredClone(workspace), target = next.sources?.find(item => item.id === source.id) ?? next;
+  const copies = [...target.iterations, ...target.projectIterations], failures = [];
+  let count = 0;
+  for (const [index, { iteration, proposal }] of changes.entries()) {
+    report({ phase:'iterations', message:`Guardando fechas de «${iteration.path}» (${index + 1}/${changes.length})…` });
+    try {
+      const attributes = await azure.applyIterationDates(source.config, {
+        id: iteration.id, path: relativePath(iteration.path), startDate: proposal.startDate, finishDate: proposal.finishDate,
+      });
+      for (const copy of copies) {
+        if (copy.id === iteration.id) copy.attributes = { ...copy.attributes, ...attributes };
+      }
+      count++;
+    } catch (error) {
+      failures.push({ path:iteration.path, message:error.message });
+    }
+  }
+  try { return { workspace:await refreshSection(next, 'iterations', azure, rules, report), count, failures }; }
+  catch (error) { return { workspace:next, count, failures, warning:`No se pudo actualizar el histórico. ${error.message}` }; }
 }

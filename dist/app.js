@@ -1,5 +1,5 @@
 import { mentionMarkup, commentEditor, commentText, commentSelection, replaceCommentRange, installMentionEditors } from './mention-editor.js';
-import { inferIterationDates } from './iteration-dates.js';
+import { projectDateProposals } from './iteration-dates.js';
 import { configurationView } from './settings.js';
 import { permissionsView, filterPermissions, filterGroups, resetPermissionFilters } from './permissions.js';
 import { maintenanceView, maintenanceHead, maintenanceScope, boardKeys, refreshTargets, filterMaintenance, resetMaintenanceFilters, maintenanceIncludeClosed, setMaintenanceIncludeClosed, maintenanceViewName, setMaintenanceView, setMaintenanceOrigin, addMaintenanceCondition, removeMaintenanceCondition, toggleMaintenanceState, maintenanceSelection, isMaintenanceSelected, selectMaintenance, clearMaintenanceSelection } from './maintenance.js';
@@ -831,10 +831,8 @@ const namingTemplates=()=>({template:namingTemplate()});
 const namingNumbering=()=>globalNumbers(namingSources());
 const namingPlans=()=>{const numbering=namingNumbering();return namingSources().map(source=>{
   const iterations=source.projectIterations ?? source.iterations;
-  const ownReferences=iterations.filter(i=>i.attributes?.startDate && i.attributes?.finishDate && !i.hasChildren && !iterations.some(child=>child!==i && child.path?.startsWith(`${i.path}\\`)));
-  const references=ownReferences.length ? iterations : namingSources().flatMap(s=>s.projectIterations ?? s.iterations);
-  const proposals=inferIterationDates(iterations,namingTemplate(),references);
-  const plan=renamePlan(iterations,namingTemplate(),localDay(),numbering.forIterations(iterations));
+  const template=namingTemplate(), proposals=projectDateProposals(source,namingSources(),template);
+  const plan=renamePlan(iterations,template,localDay(),numbering.forIterations(iterations));
   plan.rows=plan.rows.map(row=>({...row,dateProposal:proposals.get(row.id)})).sort((a,b)=>{
     const first=a.startDate || a.dateProposal?.startDate || '',second=b.startDate || b.dateProposal?.startDate || '';
     return second.localeCompare(first) || a.from.localeCompare(b.from,'es',{numeric:true});
@@ -880,7 +878,11 @@ function namingRows(plan, source) {
     const dates=originalDates+counted+proposedDates || '<span class="date-missing">Sin fechas</span>';
     const remove=state.mode==='azure' && deletable.has(row.id) ? `<button type="button" class="button small danger" data-action="iteration-delete-open" data-project="${escape(config.project)}" data-iteration="${escape(row.id)}" aria-label="Borrar ${escape(row.from)}">Borrar</button>` : '';
     const rename=row.changed && canRename ? `<button type="button" class="button small" data-action="naming-apply" data-scope="iteration" data-project="${escape(config.project)}" data-iteration="${escape(row.id)}" aria-label="Renombrar ${escape(row.from)}">Renombrar</button>` : '';
-    return `<li class="naming-row kind-${row.kind==='next' ? 'future' : row.kind} ${row.changed ? 'changed' : ''} ${row.problem ? 'invalid' : ''}" title="${escape(row.dateProposal?.explanation ?? row.explanation ?? '')}"><span class="iteration-when">${namingKind[row.kind]}</span><span class="naming-names">${names}${rename}${remove}</span><span class="naming-dates">${dates}</span>${row.problem ? `<small role="alert">${escape(row.problem)}</small>` : ''}</li>`;
+    const applyDates=state.mode==='azure' && canRename && row.dateProposal?.status==='proposed'
+      ? `<button type="button" class="button small" data-action="iteration-dates-review" data-project="${escape(config.project)}" data-iteration="${escape(row.id)}" aria-label="Aplicar fechas a ${escape(row.from)}">Aplicar fechas</button>` : '';
+    const dateProblem=row.dateProposal && row.dateProposal.status!=='proposed' && (row.dateProposal.status==='conflict' || !source.projectIterations?.find(i=>i.id===row.id)?.hasChildren)
+      ? `<small>${escape(row.dateProposal.explanation)}</small>` : '';
+    return `<li class="naming-row kind-${row.kind==='next' ? 'future' : row.kind} ${row.changed ? 'changed' : ''} ${row.problem ? 'invalid' : ''}" title="${escape(row.dateProposal?.explanation ?? row.explanation ?? '')}"><span class="iteration-when">${namingKind[row.kind]}</span><span class="naming-names">${names}${rename}${applyDates}${remove}</span><span class="naming-dates">${dates}</span>${row.problem ? `<small role="alert">${escape(row.problem)}</small>` : dateProblem}</li>`;
   }).join('');
 }
 // What the pattern gives the next iteration, so the input shows its effect as it is typed.
@@ -894,9 +896,12 @@ function canRenameSource(source) {
     !Object.keys(workspace.drafts ?? {}).length && !Object.keys(workspace.capacityDrafts ?? {}).length && !workspace.pendingComments?.length;
 }
 function namingProjectActions(source, plan) {
-  if (!canRenameSource(source) || !plan.rows.some(row=>row.changed)) return '';
+  if (!canRenameSource(source)) return '';
   const project=escape(source.config.project);
-  return `<div class="actions naming-project-actions"><button type="button" class="button small" data-action="naming-apply" data-scope="team" data-project="${project}">Renombrar equipo · ${escape(source.config.team)}</button><button type="button" class="button small" data-action="naming-apply" data-scope="project" data-project="${project}">Renombrar proyecto</button></div>`;
+  const rename=plan.rows.some(row=>row.changed) ? `<button type="button" class="button small" data-action="naming-apply" data-scope="team" data-project="${project}">Renombrar equipo · ${escape(source.config.team)}</button><button type="button" class="button small" data-action="naming-apply" data-scope="project" data-project="${project}">Renombrar proyecto</button>` : '';
+  const count=state.mode==='azure' ? plan.rows.filter(row=>row.dateProposal?.status==='proposed').length : 0;
+  const dates=count ? `<button type="button" class="button small" data-action="iteration-dates-review" data-scope="project" data-project="${project}">Aplicar fechas al proyecto (${count})</button>` : '';
+  return rename || dates ? `<div class="actions naming-project-actions">${rename}${dates}</div>` : '';
 }
 function namingSection() {
   const plans=namingPlans(), changes=plans.reduce((sum,{plan})=>sum+plan.renames.length,0), problem=plans.find(({plan})=>plan.problem);
@@ -930,6 +935,25 @@ async function confirmNaming(el) {
   const count=result.count;
   const renamed=count===1 ? '1 iteración renombrada' : `${count} iteraciones renombradas`;
   namingDrafts={};render();toast(`${renamed} ${state.mode==='demo' ? 'en el ejemplo' : 'en Azure DevOps'}.`);
+}
+async function reviewIterationDates(el) {
+  const {project,iteration:iterationId,scope}=el.dataset;
+  const {result}=await request('/api/iteration-dates-check',{...namingTemplates(),project,iterationId,scope});
+  const body=result.changes.map(change=>`<section class="review-item"><h3>${escape(change.path)}</h3><p><strong>${escape(change.startDate)} — ${escape(change.finishDate)}</strong></p><p>${escape(change.explanation)}</p></section>`).join('');
+  const subtitle=scope==='project' ? `${result.project} · ${result.changes.length} por actualizar` : result.changes[0].path;
+  showModal('Aplicar fechas propuestas',subtitle,body,
+    `<button class="button" data-action="close">Cancelar</button><button class="button primary" data-action="iteration-dates-confirm" data-review="${escape(result.reviewId)}">Guardar fechas en Azure DevOps</button>`);
+}
+async function confirmIterationDates(el) {
+  const {result}=await runOperation('/api/iteration-dates',{reviewId:el.dataset.review},'Aplicar fechas','Guardando las propuestas en Azure DevOps.');
+  render();
+  if (result.failures.length) {
+    const failures=result.failures.map(({path,message})=>`<li><strong>${escape(path)}</strong><br>${escape(message)}</li>`).join('');
+    showModal('Resultado de la actualización',`${result.count} de ${result.count+result.failures.length} con fechas confirmadas`,
+      `<ul>${failures}</ul>${result.warning ? `<p class="notice warning">${escape(result.warning)}</p>` : ''}`);
+    return;
+  }
+  toast(result.warning ?? (result.count===1 ? 'Fechas guardadas en Azure DevOps.' : `Fechas guardadas en ${result.count} iteraciones.`),result.warning ? 'warning' : 'success');
 }
 function openIterationDeletion(el) {
   const { project, iteration }=el.dataset, source=namingSources().find(s=>s.config.project===project);
@@ -2802,6 +2826,8 @@ const actions = {
   'iteration-delete-confirm':confirmIterationDeletion,
   'naming-apply':checkNaming,
   'naming-confirm':confirmNaming,
+  'iteration-dates-review':reviewIterationDates,
+  'iteration-dates-confirm':confirmIterationDates,
   'download-capacity':downloadCapacity,
   'copy-capacity':copyCapacity,
   'download-hierarchy':downloadHierarchy,

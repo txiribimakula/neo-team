@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sprintName, guessTemplate, nextDates, nameProblem, isoWeek, latestIteration, sequence, renamePlan } from '../dist/sprint-name.js';
-import { iterationPlan, createIteration, addDemoIteration, iterationRenames, planIterationRenames, renameIterations, renameLocally } from '../server/iterations.js';
+import { iterationPlan, createIteration, addDemoIteration, iterationRenames, planIterationRenames, renameIterations, renameLocally, iterationDateRecoveryPlan, restoreIterationDates } from '../server/iterations.js';
 import { mergeProjects } from '../server/multi-project.js';
 import { createDemo } from '../server/demo.js';
 
@@ -158,7 +158,7 @@ test('existing iterations are renamed one by one in Azure and the local copy fol
     import: async (config, report, rules, { snapshot }) => ({ ...snapshot, iterations: snapshot.iterations }),
   };
   const { workspace: next, done, failure } = await renameIterations(workspace, plan, azure, []);
-  assert.deepEqual(calls[0], { id: 'a', path: 'Release\\Sprint 24', parentPath: '2026', name: 'Sprint 24' });
+  assert.deepEqual(calls[0], { id: 'a', path: 'Release\\Sprint 24', parentPath: '2026', name: 'Sprint 24', dates: { startDate: '2026-10-12T00:00:00Z', finishDate: '2026-10-23T00:00:00Z' } });
   assert.equal(done, 1);
   assert.match(failure.message, /Se renombraron 1 de 2\. Sin permiso\. Vuelve a aplicar/);
   assert.equal(next.iterations[0].path, 'Project\\2026\\Sprint 24', 'what was renamed is kept');
@@ -201,4 +201,56 @@ test('renaming can target one sprint, a team including historical members, or a 
   });
   assert.deepEqual(ids(teamPlan), ['a1']);
   assert.throws(() => iterationRenames(workspace, { template: 'Sprint {n+1}', scope: { kind: 'iteration', project: 'A', iterationId: 'a1' } }), /otra iteración con ese nombre/);
+});
+
+test('only an unambiguous date proposal can be written back to Azure', async () => {
+  const known = iteration('known', 'Semana 44-45 2026', '2026-10-26', '2026-11-06');
+  const missing = { id: 'missing', name: 'Semana 46-47 2026', path: 'Project\\Release\\Semana 46-47 2026', attributes: {} };
+  const workspace = project('Project', [known, missing]);
+  const input = { project: 'Project', iterationId: 'missing', template: 'Semana {semana}-{semanaFin} {año}' };
+  const plan = iterationDateRecoveryPlan(workspace, input);
+  assert.equal(plan.changes.length, 1);
+  assert.equal(plan.changes[0].proposal.startDate, '2026-11-09');
+  assert.equal(plan.changes[0].proposal.finishDate, '2026-11-20');
+  assert.throws(() => iterationDateRecoveryPlan(workspace, { ...input, template: 'Sprint {n}' }), /no permite deducir/);
+  const result = await restoreIterationDates(workspace, plan, {
+    open: async () => {},
+    applyIterationDates: async (config, args) => {
+      assert.deepEqual(args, { id: 'missing', path: 'Release\\Semana 46-47 2026', startDate: '2026-11-09', finishDate: '2026-11-20' });
+      return { startDate: '2026-11-09T00:00:00Z', finishDate: '2026-11-20T00:00:00Z' };
+    },
+    import: async (config, report, rules, { snapshot }) => snapshot,
+  }, []);
+  assert.equal(result.count, 1);
+  assert.deepEqual(result.failures, []);
+  assert.equal(result.workspace.projectIterations[1].attributes.finishDate, '2026-11-20T00:00:00Z');
+  assert.deepEqual(workspace.projectIterations[1].attributes,{});
+});
+
+test('project date recovery skips conflicts and keeps successful writes when one sprint fails', async () => {
+  const undated = (id, name) => ({ id, name, path: `Project\\Release\\${name}`, attributes: {} });
+  const known = iteration('known', 'Semana 44-45 2026', '2026-10-26', '2026-11-06');
+  const workspace = project('Project', [
+    known, undated('first','Semana 46-47 2026'), undated('second','Semana 48-49 2026'),
+    undated('conflict','Semana 44-45 2026'), undated('ambiguous','Otro sprint'),
+  ]);
+  const plan = iterationDateRecoveryPlan(workspace, { project:'Project', scope:'project', template:'Semana {semana}-{semanaFin} {año}' });
+  assert.deepEqual(plan.changes.map(({iteration})=>iteration.id), ['first','second']);
+  const writes = [];
+  let refreshed = 0;
+  const result = await restoreIterationDates(workspace, plan, {
+    open: async () => {},
+    applyIterationDates: async (config, args) => {
+      writes.push(args.id);
+      if (args.id === 'first') throw new Error('Las fechas han cambiado.');
+      return { startDate:`${args.startDate}T00:00:00Z`, finishDate:`${args.finishDate}T00:00:00Z` };
+    },
+    import: async (config, report, rules, { snapshot }) => { refreshed++; return snapshot; },
+  }, []);
+  assert.deepEqual(writes, ['first','second']);
+  assert.equal(refreshed, 1);
+  assert.equal(result.count, 1);
+  assert.deepEqual(result.failures, [{path:'Project\\Release\\Semana 46-47 2026',message:'Las fechas han cambiado.'}]);
+  assert.equal(result.workspace.projectIterations.find(i=>i.id==='second').attributes.startDate, '2026-11-23T00:00:00Z');
+  assert.deepEqual(result.workspace.projectIterations.find(i=>i.id==='conflict').attributes, {});
 });

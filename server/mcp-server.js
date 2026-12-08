@@ -17,7 +17,8 @@ import { configureCoreTools } from '@azure-devops/mcp/dist/tools/core.js';
 import { configureWorkTools } from '@azure-devops/mcp/dist/tools/work.js';
 import { configureWorkItemTools } from '@azure-devops/mcp/dist/tools/work-items.js';
 import { wrapExternalToolResponse } from '@azure-devops/mcp/dist/shared/content-safety.js';
-import { readIterationTree } from './iteration-tree.js';
+import { readIterationTree, iterationSegments as segmentsOf, renameDatedIteration, applyMissingIterationDates } from './iteration-tree.js';
+import { datesProblem } from '../dist/sprint-name.js';
 import { configurePipelineTools } from './mcp-pipelines.js';
 
 const [organization, authentication = 'interactive', tenant] = process.argv.slice(2);
@@ -188,7 +189,7 @@ async function iterationNodes(project) {
     get: async segments => (await wit.rest.get(`${url(segments)}&$depth=1`, options)).result,
     remove: async (segments, targetId) => wit.rest.del(`${url(segments)}&$reclassifyId=${targetId}`, options),
     create: async (parent, body) => (await wit.rest.create(url(parent), body, options)).result,
-    rename: async (segments, name) => (await wit.rest.update(url(segments), { name }, options)).result,
+    update: async (segments, body) => (await wit.rest.update(url(segments), body, options)).result,
     // Folders without dates, created where they are missing.
     folders: async segments => {
       for (let depth = 1; depth <= segments.length; depth++) if (!await nodes.get(segments.slice(0, depth))) {
@@ -203,7 +204,6 @@ server.tool('neo_project_iterations', 'Read the complete iteration tree of a pro
   const nodes = await iterationNodes(project);
   return { content: [{ type: 'text', text: JSON.stringify(await readIterationTree(project, nodes.get)) }] };
 });
-const segmentsOf = path => path.split(/[\\/]/).filter(Boolean);
 const lower = segments => segments.join('\\').toLowerCase();
 // A new iteration is created under the parent of the team's last one (or in the
 // template's folders, created if missing) and added to the team. One that already
@@ -227,38 +227,23 @@ server.tool('neo_iteration_create_write', 'Create an iteration with its dates an
   emit('info', `Iteración «${name}» ${reused ? 'ya existía' : 'creada'} y añadida al equipo ${team}.`);
   return { content: [{ type: 'text', text: JSON.stringify({ id: node.identifier, name: node.name, path: node.path, attributes: node.attributes, reused }) }] };
 });
-// Renaming or moving a node keeps its identifier: its dates, the teams that use it,
-// their capacity and the work items in it stay with it, and Azure shows the new
-// path in those items. The node is checked by its identifier before anything
-// changes, and a call that already took effect returns without changing anything.
-server.tool('neo_iteration_rename_write', 'Rename an iteration or move it to another folder (created if missing), keeping its identifier, dates, teams and work items.', {
+const iterationTimestamp = z.string().max(64).refine(value => Number.isFinite(Date.parse(value)));
+server.tool('neo_iteration_rename_write', 'Rename or move an iteration while verifying the original dates and identifier.', {
   project: z.string().min(1), id: z.string().min(1).max(100), path: z.string().min(1).max(4000), parentPath: z.string().max(4000), name: z.string().min(1).max(255),
-}, async ({ project, id, path, parentPath, name }) => {
-  const nodes = await iterationNodes(project), from = segmentsOf(path), parent = segmentsOf(parentPath), to = [...parent, name];
-  const done = node => ({ content: [{ type: 'text', text: JSON.stringify({ id: node.identifier, name: node.name, path: node.path }) }] });
-  let target = await nodes.get(to);
-  if (target?.identifier === id && target.name === name) return done(target);
-  if (target && target.identifier !== id) throw new Error(`Ya existe «${to.join('\\')}» en ${project}. Elige otro nombre.`);
-  const node = await nodes.get(from);
-  if (node?.identifier !== id) throw new Error(`«${from.join('\\')}» ya no es la misma iteración en ${project}. Actualiza las iteraciones.`);
-  const oldParent = from.slice(0, -1);
-  if (lower(oldParent) === lower(parent)) await nodes.rename(from, name);
-  else {
-    await nodes.folders(parent);
-    // Moved with its current name and renamed there, or the other way round when
-    // the destination already has a node with the current name.
-    if (!await nodes.get([...parent, node.name])) {
-      await nodes.create(parent, { id: node.id });
-      if (node.name !== name) await nodes.rename([...parent, node.name], name);
-    } else if (!await nodes.get([...oldParent, name])) {
-      await nodes.rename(from, name);
-      await nodes.create(parent, { id: node.id });
-    } else throw new Error(`No se puede mover «${from.join('\\')}» a «${to.join('\\')}» en ${project}: hay nombres repetidos en las dos carpetas.`);
-  }
-  target = await nodes.get(to);
-  if (target?.identifier !== id) throw new Error('Azure DevOps no confirmó el nuevo nombre de la iteración.');
-  emit('info', `«${from.join('\\')}» → «${to.join('\\')}» en ${project}.`);
-  return done(target);
+  dates: z.object({ startDate: iterationTimestamp, finishDate: iterationTimestamp }),
+}, async ({ project, ...input }) => {
+  const node = await renameDatedIteration(await iterationNodes(project), input);
+  emit('info', `«${input.path}» → «${node.name}» en ${project}. Fechas verificadas.`);
+  return { content: [{ type: 'text', text: JSON.stringify({ id: node.identifier, name: node.name, path: node.path }) }] };
+});
+server.tool('neo_iteration_dates_write', 'Fill missing start and finish dates on one identified iteration.', {
+  project: z.string().min(1), id: z.string().min(1).max(100), path: z.string().min(1).max(4000),
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), finishDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+}, async ({ project, ...input }) => {
+  const problem = datesProblem(input.startDate, input.finishDate);
+  if (problem) throw new Error(problem);
+  const node = await applyMissingIterationDates(await iterationNodes(project), input);
+  return { content: [{ type: 'text', text: JSON.stringify({ id: node.identifier, attributes: node.attributes }) }] };
 });
 server.tool('neo_iteration_delete_write', 'Delete one leaf iteration and reclassify its work items to a verified destination in the same project.', {
   project: z.string().min(1), id: z.string().min(1).max(100), path: z.string().min(1).max(4000),

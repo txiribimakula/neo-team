@@ -9,7 +9,7 @@ test('year and ISO weeks infer start weekday and duration without changing input
   const missing=iteration('missing','Semana 46-47 2026'),input=[reference,missing],before=structuredClone(input);
   const result=inferIterationDates(input,'Semana {semana}-{semana+1} {año}').get('missing');
   assert.deepEqual([result.status,result.startDate,result.finishDate],['proposed','2026-11-09','2026-11-20']);
-  assert.match(result.explanation,/no se guarda/);assert.deepEqual(input,before);
+  assert.match(result.explanation,/asignar fechas/);assert.deepEqual(input,before);
 });
 
 test('ISO weeks cross years and reject a nonexistent week or contradictory span',()=>{
@@ -32,7 +32,11 @@ test('week-only names use bounded dated references and flag missing or ambiguous
 
 test('repeating week names are matched against the complete proposed date range',()=>{
   const template='[[Semana {semana}| · ]] {año}';
-  assert.equal(proposal('Semana 46 · Semana 47 2026',template).startDate,'2026-11-09');
+  const threeWeeks=iteration('long','Other','2026-09-07','2026-09-25');
+  const twoWeeks=proposal('Semana 46 · Semana 47 2026',template,[reference,threeWeeks]);
+  assert.equal(twoWeeks.startDate,'2026-11-09');
+  assert.equal(twoWeeks.finishDate,'2026-11-20');
+  assert.equal(proposal('Semana 46 · Semana 47 · Semana 48 2026',template,[reference,threeWeeks]).finishDate,'2026-11-27');
   assert.equal(proposal('Semana 46 · Semana 48 2026',template).status,'ambiguous');
 });
 

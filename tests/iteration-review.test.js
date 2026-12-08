@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readIterationTree } from '../server/iteration-tree.js';
+import { readIterationTree, renameDatedIteration, applyMissingIterationDates } from '../server/iteration-tree.js';
 import { globalTemplate, saveGlobalTemplate } from '../server/iteration-settings.js';
 import { renamePlan, renameBlockReasons, globalNumbers, sprintName, datesProblem } from '../dist/sprint-name.js';
 import { iterationRenames, renameLocally, sharedIterations } from '../server/iterations.js';
@@ -106,16 +106,60 @@ test('shared-team check batches all historical renames beyond the MCP limit',asy
   assert.deepEqual(calls,[500,500,203]);assert.equal(Object.keys(shared.s).length,1203);
 });
 
-test('gateway creation and rename send separate tools; rename never sends dates',async()=>{
+test('gateway sends the reviewed dates when renaming and uses a separate tool to fill missing dates',async()=>{
   const {AzureGateway}=await import('../server/azure.js'),gateway=new AzureGateway(),calls=[];
   gateway.call=async(...args)=>{calls.push(args);return {id:'id'};};
   const config={project:'Project',team:'Team'};
   await gateway.createIteration(config,{parentPath:'',name:'S44',startDate:'2026-10-26',finishDate:'2026-11-06'});
-  await gateway.renameIteration(config,{id:'id',path:'Old',parentPath:'',name:'S44'});
+  const dates={startDate:'2026-10-26T00:00:00Z',finishDate:'2026-11-06T00:00:00Z'};
+  await gateway.renameIteration(config,{id:'id',path:'Old',parentPath:'',name:'S44',dates});
+  await gateway.applyIterationDates(config,{id:'id',path:'S44',startDate:'2026-10-26',finishDate:'2026-11-06'});
   assert.equal(calls[0][0],'neo_iteration_create_write');
   assert.equal(calls[1][0],'neo_iteration_rename_write');
   assert.equal(calls[0].length,2);
-  assert.deepEqual(calls[1][1],{project:'Project',id:'id',path:'Old',parentPath:'',name:'S44'});
+  assert.deepEqual(calls[1][1],{project:'Project',id:'id',path:'Old',parentPath:'',name:'S44',dates});
+  assert.equal(calls[2][0],'neo_iteration_dates_write');
+});
+
+test('moving an iteration restores dates stripped by Azure before confirming its rename',async()=>{
+  const dates={startDate:'2026-10-26T00:00:00Z',finishDate:'2026-11-06T00:00:00Z'};
+  const old={id:123,identifier:'sprint',name:'Old',attributes:dates};
+  const entries=new Map([['Drafts\\Old',old]]), writes=[];
+  const nodes={
+    get:async segments=>entries.get(segments.join('\\')),
+    folders:async()=>{},
+    create:async (parent,body)=>{
+      assert.deepEqual(body,{id:123});
+      entries.delete('Drafts\\Old');
+      entries.set([...parent,'Old'].join('\\'),{...old,attributes:{}});
+      throw new Error('Se perdió la respuesta del movimiento.');
+    },
+    update:async (segments,body)=>{
+      const path=segments.join('\\'), node=entries.get(path), name=body.name ?? node.name;
+      writes.push(body);
+      entries.delete(path);
+      entries.set([...segments.slice(0,-1),name].join('\\'),{...node,name,attributes:body.attributes});
+    },
+  };
+  const changed=await renameDatedIteration(nodes,{id:'sprint',path:'Drafts\\Old',parentPath:'2026',name:'S44',dates});
+  assert.equal(changed.identifier,'sprint');
+  assert.equal(changed.name,'S44');
+  assert.deepEqual(changed.attributes,dates);
+  assert.deepEqual(writes,[{attributes:dates},{name:'S44',attributes:dates}]);
+  await assert.rejects(renameDatedIteration(nodes,{id:'sprint',path:'2026\\S44',parentPath:'2026',name:'S45',dates:{...dates,finishDate:'2026-11-07T00:00:00Z'}}),/ya no coinciden/);
+  assert.equal(writes.length,2);
+});
+
+test('applying proposed dates fills a missing endpoint without replacing an existing date',async()=>{
+  let node={identifier:'sprint',attributes:{startDate:'2026-10-26T12:00:00Z'}};
+  const nodes={
+    get:async()=>node,
+    update:async (path,body)=>{node={...node,attributes:body.attributes};},
+  };
+  const input={id:'sprint',path:'2026\\S44',startDate:'2026-10-26',finishDate:'2026-11-06'};
+  const updated=await applyMissingIterationDates(nodes,input);
+  assert.deepEqual(updated.attributes,{startDate:'2026-10-26T12:00:00Z',finishDate:'2026-11-06T00:00:00Z'});
+  await assert.rejects(applyMissingIterationDates(nodes,{...input,finishDate:'2026-11-13'}),/fechas distintas/);
 });
 
 test('review UI has one global input, every project in details, visible original dates and proposed calendar names',async()=>{
@@ -128,10 +172,10 @@ test('review UI has one global input, every project in details, visible original
   ]}};
   let section=app.slice(app.indexOf('const namingSources='),app.indexOf('function namingInput('));
   section=section.replace(/document.addEventListener\([^\n]+\n/,'');
-  const {inferIterationDates}=await import('../dist/iteration-dates.js');
+  const {projectDateProposals}=await import('../dist/iteration-dates.js');
   const {taskboardUrl}=await import('../dist/my-iteration.js');
   const render=()=>runInNewContext(section+'; ({html:namingSection(),name:proposedName(state.workspace.sources[0].iterations[0])})',{
-    ...helpers,inferIterationDates,taskboardUrl,state,localDay:()=> '2026-11-08',escape:s=>String(s??''),
+    ...helpers,projectDateProposals,taskboardUrl,state,localDay:()=> '2026-11-08',escape:s=>String(s??''),
   });
   const result=render();
   assert.equal((result.html.match(/data-naming="global"/g)??[]).length,1);
@@ -184,6 +228,15 @@ test('review UI has one global input, every project in details, visible original
   assert.equal(holidayExtension.name,'S01-S02 2026');
   assert.match(holidayExtension.html,/Semanas para el nombre · 01 de 2026 — 02 de 2026/);
   assert.match(holidayExtension.html,/<time datetime="2026-01-12">12 ene 2026<\/time>/);
+  state.iterationTemplate='Semana {semana}-{semanaFin} {año}';
+  source.iterations=source.projectIterations=[
+    {...first,name:'Semana 44-45 2026',path:'Project\\Semana 44-45 2026'},
+    {id:'missing',name:'Semana 46-47 2026',path:'Project\\Semana 46-47 2026',attributes:{}},
+  ];
+  const recovery=render().html;
+  assert.match(recovery,/data-action="iteration-dates-review" data-project="Project" data-iteration="missing"/);
+  assert.match(recovery,/data-action="iteration-dates-review" data-scope="project" data-project="Project">Aplicar fechas al proyecto \(1\)/);
+  assert.doesNotMatch(recovery,/data-action="naming-apply"[^>]*data-project="Project"/);
 });
 
 test('legacy global migration is persisted once and stays stable when projects are reordered',async()=>{
