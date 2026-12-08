@@ -145,6 +145,35 @@ export function sequence(iterations) {
 export const relativePath = path => String(path ?? '').split('\\').filter(Boolean).slice(1).join('\\');
 export const folderOf = path => String(path ?? '').split('\\').slice(0, -1).join('\\');
 export const leafOf = path => String(path ?? '').split('\\').at(-1);
+
+// Match words and numbers as units so a change of sprint or week reads as one edit.
+export function diffIterationName(before, after) {
+  const tokenize = value => value.match(/[\p{L}\p{M}]+|\p{N}+|\s+|[^\p{L}\p{M}\p{N}\s]/gu) ?? [];
+  const old = tokenize(before), proposed = tokenize(after), width = proposed.length + 1;
+  const sizes = width * (old.length + 1);
+  if (sizes > 65536) return [{ kind: 'removed', text: before }, { kind: 'added', text: after }];
+  const lengths = new Uint16Array(sizes);
+  for (let i = old.length - 1; i >= 0; i--) {
+    for (let j = proposed.length - 1; j >= 0; j--) {
+      const cell = i * width + j;
+      lengths[cell] = old[i] === proposed[j] ? lengths[cell + width + 1] + 1 : Math.max(lengths[cell + width], lengths[cell + 1]);
+    }
+  }
+  const changes = [];
+  const add = (kind, text) => {
+    const last = changes.at(-1);
+    if (last?.kind === kind) last.text += text;
+    else changes.push({ kind, text });
+  };
+  let i = 0, j = 0;
+  while (i < old.length || j < proposed.length) {
+    if (i < old.length && old[i] === proposed[j]) { add('equal', old[i++]); j++; }
+    else if (j === proposed.length || (i < old.length && lengths[(i + 1) * width + j] >= lengths[i * width + j + 1])) add('removed', old[i++]);
+    else add('added', proposed[j++]);
+  }
+  return changes;
+}
+
 // A template with folders places the iteration from the project; without them, it
 // stays in the given folder.
 export const placeName = (template, name, folder) => String(template ?? '').includes('\\') ? name : [folder, name].filter(Boolean).join('\\');

@@ -12,7 +12,7 @@ import { jiraView, ticketDetail, ticketHead, settingsFrom as jiraSettingsFrom, s
 import { matchesQuery, compileQuery } from './search.js';
 import { planningJiraView, parentOptions, PLANNING_JIRA_TABS } from './planning-jira.js';
 import { timelineView, timelineGroups, timelineStories, withFilter, newTimeline, editableRanges, storeRanges, resetRanges, addDay, zoomStep, DAY_WIDTH } from './timeline.js';
-import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange, calendarTemplate, datesProblem, isoWeek, isoWeekYear } from './sprint-name.js';
+import { SPRINT_TOKENS, sprintName, guessTemplate, nextDates, latestIteration, addDays, sequence, renamePlan, renameBlockReasons, placeName, relativePath, folderOf, globalNumbers, iterationRange, calendarTemplate, datesProblem, isoWeek, isoWeekYear, diffIterationName } from './sprint-name.js';
 import { hierarchy, ancestors, filterHierarchy, isExecutable, typeRank, hasPlanningCapacity, estimateFields, previousIteration, currentIteration, hasEnded, completedState, isCompleted, markSnapshot, localDay } from './hierarchy.js';
 const localFolderOf = el => localFolder(state, el.dataset.project, el.dataset.repository);
 const $ = (selector, parent = document) => parent.querySelector(selector);
@@ -859,12 +859,15 @@ function namingRows(plan, source) {
   };
   const range=(start,finish)=>`${endpoint(start)} — ${endpoint(finish)}`;
   return plan.rows.map(row=>{
-    let currentName=`<s class="naming-from">${escape(row.from)}</s>`;
-    if (row.changed && state.mode==='azure' && config.organization && config.team) {
-      const link=taskboardUrl(config,[config.project,row.from].join('\\'));
-      currentName=`<a class="naming-link" href="${escape(link)}" target="_blank" rel="noopener noreferrer" title="Abrir el sprint en Azure DevOps">${escape(row.from)}</a>`;
+    let names=`<strong>${escape(row.from)}</strong>`;
+    if (row.changed) {
+      const diff=diffIterationName(row.from,row.to);
+      const before=diff.filter(part=>part.kind!=='added').map(({kind,text})=>kind==='removed' ? `<del>${escape(text)}</del>` : escape(text)).join('');
+      const after=diff.filter(part=>part.kind!=='removed').map(({kind,text})=>kind==='added' ? `<ins>${escape(text)}</ins>` : escape(text)).join('');
+      const link=state.mode==='azure' && config.organization && config.team ? taskboardUrl(config,[config.project,row.from].join('\\')) : '';
+      const currentName=link ? `<a class="naming-link naming-diff" href="${escape(link)}" target="_blank" rel="noopener noreferrer" title="Abrir el sprint en Azure DevOps">${before}</a>` : `<span class="naming-diff">${before}</span>`;
+      names=`${currentName}<span aria-hidden="true">→</span><strong class="naming-diff">${after || '—'}</strong>`;
     }
-    const names=row.changed ? `${currentName}<span aria-hidden="true">→</span><strong>${escape(row.to) || '—'}</strong>` : `<strong>${escape(row.from)}</strong>`;
     const originalDates=row.startDate || row.finishDate ? `<span>${range(row.startDate,row.finishDate)}</span>` : '';
     const proposedDates=row.dateProposal?.startDate ? `<span class="date-proposal">Fechas propuestas · ${range(row.dateProposal.startDate,row.dateProposal.finishDate)}</span>` : '';
     const dates=originalDates+proposedDates || '<span class="date-missing">Sin fechas</span>';

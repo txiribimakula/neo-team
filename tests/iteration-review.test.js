@@ -145,7 +145,7 @@ test('review UI has one global input, every project in details, visible original
   assert.doesNotMatch(render().html,/class="naming-link"/);
   assert.doesNotMatch(render().html,/data-action="iteration-delete-open"/);
   state.mode='azure';
-  assert.match(result.html,/<strong>Semana 44-45<\/strong>/);
+  assert.match(result.html,/<strong class="naming-diff"><ins>Semana 44-45<\/ins><\/strong>/);
   assert.equal(result.name,'Semana 44-45');
   const button=html=>html.match(/<button[^>]*data-action="naming-apply"[^>]*>/)[0];
   assert.doesNotMatch(button(result.html),/disabled|aria-describedby/);
@@ -166,9 +166,10 @@ test('review UI has one global input, every project in details, visible original
   ];
   const inferred=render();
   assert.match(inferred.html,/value="Sprint \{n\} · \{año\}"/);
-  assert.match(inferred.html,/<strong>Sprint 24 · 2025<\/strong>/);
+  assert.match(inferred.html,/Sprint 24 · <del>2026<\/del><\/a>/);
+  assert.match(inferred.html,/<strong class="naming-diff">Sprint 24 · <ins>2025<\/ins><\/strong>/);
   assert.match(inferred.html,/<time datetime="2025-12-29">29 dic 2025<\/time> <span class="naming-week">\(semana ISO 01 de 2026\)<\/span>/);
-  assert.match(inferred.html,/<ol class="naming-rows">.*Sprint 25 · 2026.*Sprint 24 · 2025.*Sin calendario.*<\/ol>/);
+  assert.match(inferred.html.replace(/<\/?(?:ins|del)>/g,''),/<ol class="naming-rows">.*Sprint 25 · 2026.*Sprint 24 · 2025.*Sin calendario.*<\/ol>/);
   assert.equal(inferred.name,'Sprint 24 · 2025');
   state.iterationTemplate='Sprint {n} · 2026';
   const saved=render();
