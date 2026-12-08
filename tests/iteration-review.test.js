@@ -237,6 +237,9 @@ test('review UI has one global input, every project in details, visible original
   assert.match(recovery,/data-action="iteration-dates-review" data-project="Project" data-iteration="missing"/);
   assert.match(recovery,/data-action="iteration-dates-review" data-scope="project" data-project="Project">Aplicar fechas al proyecto \(1\)/);
   assert.doesNotMatch(recovery,/data-action="naming-apply"[^>]*data-project="Project"/);
+  source.iterations=source.projectIterations=[source.projectIterations[1]];
+  state.workspace.sources[1].projectIterations=[];
+  assert.match(render().html,/data-action="iteration-dates-review" data-project="Project" data-iteration="missing"/);
 });
 
 test('legacy global migration is persisted once and stays stable when projects are reordered',async()=>{

@@ -217,7 +217,7 @@ En **2 · Iteración**, el recuadro **Nombres** tiene el criterio de cada proyec
 - **Condiciones:** no puede haber cambios pendientes de sincronizar, dos iteraciones no pueden acabar con el mismo nombre y, si los nombres se intercambian entre ellas, hay que hacerlo en dos pasos. Si una falla (por ejemplo, sin permiso para editar iteraciones), las ya renombradas se conservan y volver a aplicar sigue con el resto. Los enlaces guardados al taskboard llevan el nombre en la dirección y dejan de funcionar.
 
 - **Borrar** abre el asistente de una iteración. Elige la ruta de destino de sus ítems, revisa los elementos y equipos afectados y confirma el borrado en Azure DevOps.
-- **Aplicar fechas** permite rellenar las fechas que falten cuando el nombre y las referencias fechadas dan un único tramo sin solapamientos. Puedes revisar y aplicar las propuestas de un sprint o las de todo el proyecto antes de guardarlas en Azure DevOps.
+- **Aplicar fechas** rellena las fechas que falten. Un nombre con año y rango de semanas ISO propone del lunes de la primera semana al viernes de la última. Otros patrones pueden necesitar referencias fechadas. Puedes revisar y aplicar las propuestas sin solapamientos de un sprint o de todo el proyecto.
 
 En Prueba solo se cambia el ejemplo.
 

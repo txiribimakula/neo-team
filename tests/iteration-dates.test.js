@@ -5,7 +5,7 @@ const iteration=(id,name,startDate,finishDate)=>({id,name,path:`Project\\${name}
 const reference=iteration('ref','Semana 44-45 2026','2026-10-26','2026-11-06');
 const proposal=(name,template='Semana {semana}-{semana+1} {año}',refs=[reference])=>inferIterationDates([iteration('missing',name)],template,refs).get('missing');
 
-test('year and ISO weeks infer start weekday and duration without changing input',()=>{
+test('year and ISO range determine Monday to Friday without changing input',()=>{
   const missing=iteration('missing','Semana 46-47 2026'),input=[reference,missing],before=structuredClone(input);
   const result=inferIterationDates(input,'Semana {semana}-{semana+1} {año}').get('missing');
   assert.deepEqual([result.status,result.startDate,result.finishDate],['proposed','2026-11-09','2026-11-20']);
@@ -17,7 +17,7 @@ test('ISO weeks cross years and reject a nonexistent week or contradictory span'
   assert.equal(result.startDate,'2026-12-28');assert.equal(result.finishDate,'2027-01-08');
   assert.equal(proposal('Semana 53-01 2025').status,'ambiguous');
   assert.equal(proposal('Semana 46-49 2026').status,'ambiguous');
-  const firstWeek=proposal('Semana 01-02 2026','Semana {semana}-{semanaFin} {año}');
+  const firstWeek=proposal('Semana 1-2 2026','Semana {semana}-{semanaFin} {año}',[]);
   assert.equal(firstWeek.startDate,'2025-12-29');
   assert.equal(firstWeek.finishDate,'2026-01-09');
 });
@@ -54,11 +54,14 @@ test('counters infer missing iterations using a consistent anchored cadence, inc
 test('partial dates are constraints and are never replaced, and overlaps are disclosed',()=>{
   const startOnly=iteration('one','Semana 46-47 2026','2026-11-09');
   const endOnly=iteration('two','Semana 48-49 2026',undefined,'2026-12-04');
-  const incompatible=iteration('three','Semana 46-47 2026','2026-11-10');
+  const incompatible=iteration('three','Semana 46-47 2026','2026-11-17');
   const result=inferIterationDates([startOnly,endOnly,incompatible],'Semana {semana}-{semana+1} {año}',[reference]);
   assert.equal(result.get('one').finishDate,'2026-11-20');
   assert.equal(result.get('two').startDate,'2026-11-23');
   assert.equal(result.get('three').status,'ambiguous');
+  const shiftedStart=iteration('shifted','Semana 46-47 2026','2026-11-10');
+  const recovered=inferIterationDates([shiftedStart],'Semana {semana}-{semanaFin} {año}').get('shifted');
+  assert.deepEqual([recovered.startDate,recovered.finishDate],['2026-11-10','2026-11-20']);
   const overlap=proposal('Semana 44-45 2026');
   assert.equal(overlap.status,'conflict');assert.match(overlap.explanation,/solapa/);
 });
@@ -71,10 +74,15 @@ test('full date names, template folders and offsets are supported',()=>{
   assert.equal(proposal('Semana 47 2026','Semana {semana+1} {año}').startDate,'2026-11-09');
 });
 
-test('inconsistent references, missing duration, malformed dates and folders do not receive guessed dates',()=>{
-  const differentDuration=iteration('other','Other','2026-11-09','2026-11-21');
-  assert.match(proposal('Semana 46-47 2026',undefined,[reference,differentDuration]).explanation,/duraciones distintas/);
-  assert.equal(proposal('Semana 46-47 2026',undefined,[]).status,'ambiguous');
+test('named ranges need no references, while single weeks need context and folders get no dates',()=>{
+  const differentDuration=iteration('other','Other','2026-09-10','2026-09-18');
+  for (const refs of [[],[reference,differentDuration]]) {
+    const range=proposal('Semana 46-49 2026','Semana {semana}-{semanaFin} {año}',refs);
+    assert.deepEqual([range.status,range.startDate,range.finishDate],['proposed','2026-11-09','2026-12-04']);
+  }
+  const repeated=proposal('2026 S5-S6-S7','{año} [[S{semana}|-]]',[]);
+  assert.deepEqual([repeated.startDate,repeated.finishDate],['2026-01-26','2026-02-13']);
+  assert.equal(proposal('Semana 46 2026','Semana {semana} {año}',[]).status,'ambiguous');
   assert.equal(proposal('Not a sprint').status,'ambiguous');
   const folder=iteration('folder','Semana 46-47 2026');folder.hasChildren=true;
   assert.match(inferIterationDates([folder],'Semana {semana}-{semana+1} {año}',[reference]).get('folder').explanation,/carpeta/);
