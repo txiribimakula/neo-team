@@ -201,7 +201,7 @@ Cada sección tiene su dirección (`/planificacion/capacidad`, `/planificacion/e
 
 Los filtros de mantenimiento admiten búsquedas sin tildes y se pueden limpiar con un botón. La revisión de PRs muestra cuántos comentarios se publicarán y solo habilita la publicación cuando hay una selección pendiente y el pull request está activo.
 
-**Añadir proyecto** conserva los proyectos importados y, antes de unir el nuevo, vuelve a leer de Azure las iteraciones de los ya importados para comparar siempre con sus fechas actuales. **Actualizar toda la planificación** refresca todos; si falla uno, conserva la copia completa anterior.
+**Añadir proyecto** conserva los proyectos importados y consulta sus iteraciones actuales antes de unir el nuevo. **Actualizar toda la planificación** vuelve a leer todos los proyectos, conserva los borradores y avisa si Azure cambió alguno de los valores editados. Si falla la importación de un proyecto, se conserva la copia completa anterior.
 
 Al revisar las tareas de la iteración anterior, el título de la tarea en pantalla se edita en el sitio (Enter guarda, Escape lo deja como estaba) y 💬 escribe un comentario, con @ para mencionar. ✎ abre el resto de campos. Como cualquier otro cambio, los dos quedan en local y se publican al sincronizar.
 
@@ -271,7 +271,7 @@ La revisión muestra las horas diarias que se enviarán a cada proyecto y person
 - Mantiene las estimaciones en puntos separadas de las horas. La carga utiliza **RemainingWork**; los puntos se muestran como información. No se convierten puntos a horas.
 - Sincroniza únicamente los campos editados: `System.Title`, `System.AssignedTo`, `System.IterationPath`, `Microsoft.VSTS.Common.Priority`, las estimaciones disponibles y `System.State`. El resto de campos conserva su último valor local; los estados guardados se envían secuencialmente por tarea. El editor ofrece el catálogo de estados del proyecto y tipo; **Actualizar estados** vuelve a consultarlo con progreso y cancelación.
 - Las tarjetas se ordenan por prioridad e identificador. Mover una tarjeta cambia su asignación e iteración; no escribe el orden de Azure (`StackRank`). El reparto de participantes no crea cambios remotos en los padres. Solo las tareas y bugs elegidos pasan al borrador de la iteración.
-- Permite crear elementos en local y sincronizarlos con su proyecto de origen; no elimina work items ni modifica fechas de iteración. Las tareas y bugs pueden cambiar a cualquier estado de su catálogo, sujeto a las reglas de Azure al sincronizar. **Actualizar datos** requiere sincronizar o descartar el borrador previo.
+- Permite crear elementos en local y sincronizarlos con su proyecto de origen; no elimina work items ni modifica fechas de iteración. Las tareas y bugs pueden cambiar a cualquier estado de su catálogo, sujeto a las reglas de Azure al sincronizar.
 - La importación excluye todas las iteraciones pasadas, incluidas sus tareas y capacidades. Consulta el backlog sin iteración y las iteraciones actuales o futuras del equipo. Antes de descargar tareas, clasifica los estados por tipo; ante estados personalizados sin categoría pide una decisión con un elemento de muestra y la guarda por proyecto y tipo. `Discarded` se excluye por defecto. Lee campos en lotes de hasta 200, con un máximo de cuatro lotes concurrentes y paginación por ID sin truncamiento silencioso. Los padres fuera del área o de las iteraciones consultadas se leen por ID como contexto, incluidos los cerrados. Un fallo conserva la copia anterior.
 
 ## MCP y autenticación

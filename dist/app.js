@@ -570,7 +570,8 @@ async function resumeOperation() {
     if (current.path.startsWith('/api/pipeline')) { await loadPipelines(); if (current.path === '/api/pipeline-review') { const latest = state.pipelineAnalyses?.[0]; pipelineUi.pipelineId = latest?.pipeline.id ?? null; pipelineUi.analysisId = latest?.id ?? null; } tab = 'pipelines'; render(); }
     if (current.path.startsWith('/api/pr-')) { if (current.path === '/api/pr-review') prUi.reviewId = state.prReviews?.[0]?.id ?? null; tab = 'reviews'; render(); }
     modal.close();
-    toast('Operación completada. Datos actualizados.');
+    if (current.path === '/api/import' && state.workspace?.refreshWarnings?.length) showRefreshWarnings();
+    else toast('Operación completada. Datos actualizados.');
   } catch (error) {
     await loadState().catch(() => {});
     errorInModal(error);
@@ -1659,9 +1660,8 @@ function render() {
   // Inicio and Mantenimiento do not depend on Azure DevOps: only its sections ask to connect it.
   const connecting = needsConnection() && !['home', 'jira', 'maintenance'].includes(tab);
   const planningActions=$('#planning-actions'), showPlanningActions=planning && ws?.mode==='azure' && !connecting;
-  const drafted=Object.keys(ws?.drafts ?? {}).length || Object.keys(ws?.capacityDrafts ?? {}).length;
   planningActions.hidden=!showPlanningActions;
-  planningActions.innerHTML=showPlanningActions ? `<button class="button small" data-action="connect">+ Añadir proyecto</button><button class="button small" data-action="import" ${drafted ? 'disabled' : ''} title="${drafted ? 'Sincroniza o descarta los cambios pendientes antes de actualizar' : 'Vuelve a leer todos los proyectos desde Azure DevOps'}">Actualizar toda la planificación</button>` : '';
+  planningActions.innerHTML=showPlanningActions ? `<button class="button small" data-action="connect">+ Añadir proyecto</button><button class="button small" data-action="import" title="Vuelve a leer todos los proyectos y conserva los cambios pendientes">Actualizar toda la planificación</button>` : '';
   // Only the test mode is announced: the real one needs no notice.
   $('#mode-banner').hidden = connecting || !demo;
   if (connecting) {
@@ -1700,7 +1700,8 @@ function render() {
   const gridScroll=$('.capacity-grid-wrap')?.scrollLeft ?? 0, scrolls=keptScrolls();
   $('#app').innerHTML=`${stepTabs()}
   <div id="planning-view">${stepView()}</div>
-  ${ws.warnings.length ? `<details class="import-notices"><summary>${ws.warnings.length} avisos de importación</summary>${ws.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}</details>` : ''}`;
+  ${ws.warnings.length ? `<details class="import-notices"><summary>${ws.warnings.length} avisos de importación</summary>${ws.warnings.map(w=>`<p>${escape(w)}</p>`).join('')}</details>` : ''}
+  ${ws.refreshWarnings?.length ? `<details class="import-notices"><summary>${plural(ws.refreshWarnings.length,'aviso')} de la última actualización</summary>${ws.refreshWarnings.map(w=>`<p>${escape(w)}</p>`).join('')}</details>` : ''}`;
   fitCapacityGrid();
   if(gridScroll && $('.capacity-grid-wrap')) $('.capacity-grid-wrap').scrollLeft=gridScroll;
   restoreScrolls(scrolls);
@@ -1828,7 +1829,7 @@ function commentsReview() {
 function capacityReview() {
   const plans=review.capacityPlans ?? [];
   if (!plans.length) return '';
-  return `<h3 class="review-section">Capacidad y días libres</h3>${plans.map(plan=>`<section class="review-item"><div class="review-item-head"><h3>${escape(plan.iteration)} · ${escape(plan.label)}</h3><button class="button small danger" data-action="discard-capacity-change" data-source="${escape(plan.sourceId || '')}" data-iteration="${escape(plan.iterationId)}" data-owner="${escape(plan.key)}">${plan.sourceId ? 'Mantener la de Azure' : 'Descartar'}</button></div>${plan.sourceId ? `<p class="local-note">${number(plan.hours)} h de tareas · ${number(plan.ratio*100)} % de la capacidad · ${number(plan.allocated)} h disponibles en este proyecto</p>` : ''}<div class="change-row"><span class="change-label">${plan.key==='team' ? 'Días libres' : 'Capacidad'}</span><span class="change-old">${escape(capacityText(plan.remote,plan.key))}${plan.conflict ? `<small>Al importar: ${escape(capacityText(plan.original,plan.key))}</small>` : ''}</span><span>→</span><span class="change-new">${escape(capacityText(plan.after,plan.key))}${plan.conflict ? ' ⚠' : ''}</span></div>${plan.conflict ? `<p class="local-note">La capacidad ha cambiado en Azure DevOps desde tu importación. Si sincronizas sin elegir, se sobrescribe con tu valor local.</p><div class="conflict-actions">${plan.sourceId ? '' : `<button class="button small" data-action="resolve-capacity-remote" data-iteration="${escape(plan.iterationId)}" data-owner="${escape(plan.key)}">Conservar la de Azure</button>`}<button class="button small" data-source="${escape(plan.sourceId || '')}" data-action="resolve-capacity-local" data-iteration="${escape(plan.iterationId)}" data-owner="${escape(plan.key)}">Mantener mis cambios</button></div>` : ''}${plan.unverified ? '<p class="local-note">No se pudo leer en Azure DevOps. Se volverá a leer justo antes de enviarla: si alguien la ha cambiado, no se sobrescribirá. Si Azure sigue sin responder, se enviará tu valor.</p>' : ''}${plan.applied && !plan.conflict ? '<p class="local-note">Estos valores ya están aplicados. Se actualizará la copia local.</p>' : ''}</section>`).join('')}`;
+  return `<h3 class="review-section">Capacidad y días libres</h3>${plans.map(plan=>`<section class="review-item"><div class="review-item-head"><h3>${escape(plan.iteration)} · ${escape(plan.label)}</h3><button class="button small danger" data-action="discard-capacity-change" data-source="${escape(plan.sourceId || '')}" data-iteration="${escape(plan.iterationId)}" data-owner="${escape(plan.key)}">${plan.sourceId ? 'Mantener la de Azure' : 'Descartar'}</button></div>${plan.sourceId ? `<p class="local-note">${number(plan.hours)} h de tareas · ${number(plan.ratio*100)} % de la capacidad · ${number(plan.allocated)} h disponibles en este proyecto</p>` : ''}<div class="change-row"><span class="change-label">${plan.key==='team' ? 'Días libres' : 'Capacidad'}</span><span class="change-old">${escape(capacityText(plan.remote,plan.key))}${plan.conflict ? `<small>Al importar: ${escape(capacityText(plan.original,plan.key))}</small>` : ''}</span><span>→</span><span class="change-new">${escape(capacityText(plan.after,plan.key))}${plan.conflict ? ' ⚠' : ''}</span></div>${plan.conflict ? `<p class="local-note">La capacidad ha cambiado en Azure DevOps desde tu importación. Si sincronizas sin elegir, se sobrescribe con tu valor local.</p><div class="conflict-actions">${plan.sourceId ? '' : `<button class="button small" data-action="resolve-capacity-remote" data-iteration="${escape(plan.iterationId)}" data-owner="${escape(plan.key)}">Conservar la de Azure</button>`}<button class="button small" data-source="${escape(plan.sourceId || '')}" data-action="resolve-capacity-local" data-iteration="${escape(plan.iterationId)}" data-owner="${escape(plan.key)}">Mantener mis cambios</button></div>` : ''}${plan.missing ? '<p class="local-note warning-text">La iteración o la persona ya no está disponible. Este cambio sigue pendiente.</p>' : ''}${plan.unverified ? '<p class="local-note">No se pudo leer en Azure DevOps. Se volverá a leer justo antes de enviarla: si alguien la ha cambiado, no se sobrescribirá. Si Azure sigue sin responder, se enviará tu valor.</p>' : ''}${plan.applied && !plan.conflict ? '<p class="local-note">Estos valores ya están aplicados. Se actualizará la copia local.</p>' : ''}</section>`).join('')}`;
 }
 // The review says exactly what will be written. Conflicts do not block, so the
 // button states when synchronizing will overwrite values changed in Azure DevOps.
@@ -1837,6 +1838,7 @@ function reviewPlan(p) {
   const route=p.stateSteps?.length ? `<p class="state-review"><strong>Cambios de estado:</strong> ${[p.remote?.state,...p.stateSteps].filter(Boolean).map(escape).join(' → ')}. Se aplican en orden; si falla un paso, los pasos restantes quedan pendientes.</p>` : '';
   const rows=p.changes.map(c=>`<div class="change-row"><span class="change-label">${escape(c.label)}</span><span class="change-old">${escape(pretty(c.field,c.before))}${c.conflict ? `<small>Al importar: ${escape(pretty(c.field,c.original))}</small>` : ''}</span><span>→</span><span class="change-new">${escape(pretty(c.field,c.after))}${c.conflict ? ' ⚠' : ''}</span></div>`).join('');
   const notes=[
+    state.workspace.invalidRefreshTargets?.[p.id] && '<p class="local-note warning-text">Elige otra iteración antes de sincronizar este cambio.</p>',
     p.missing && '<p class="local-note">No se pudo leer esta tarea en Azure DevOps (puede haberse eliminado o no tienes acceso). No se enviará; el resto de cambios sí.</p>',
     p.unverified && '<p class="local-note">No se pudo leer en Azure DevOps. Solo se enviará si la tarea no ha cambiado desde la importación; si cambió, quedará pendiente para revisarla.</p>',
     p.conflicts.length && `<p class="local-note warning-text">${p.stateSequenceConflict ? 'Hubo una respuesta perdida y Azure ha cambiado después. Elige qué versión conservar para continuar la secuencia.' : `Alguien la ha cambiado en Azure DevOps desde tu importación. Si sincronizas sin elegir, tu versión local sobrescribirá ${p.conflicts.length===1 ? 'ese campo' : 'esos campos'}.`}</p><div class="conflict-actions"><button class="button small" data-action="resolve-remote" data-task="${p.id}">Conservar versión de Azure</button><button class="button small" data-action="resolve-local" data-task="${p.id}">Mantener mis cambios</button></div>`,
@@ -1959,8 +1961,19 @@ async function refreshPlanningSection(section) {
   modal.close();render();toast(state.mode==='demo' ? 'Datos de prueba actualizados.' : 'Sección actualizada desde Azure DevOps.');
 }
 async function importData(refreshAll = true) {
-  showModal('Actualizar todos los proyectos', 'Leyendo los proyectos importados y sus tareas abiertas.', '<div id="connection-progress"></div>');
-  await importWithProgress($('#connection-progress'),null,{path:'/api/import',input:{refreshAll:refreshAll!==false},title:refreshAll===false ? 'Importando proyecto' : 'Actualizando todos los proyectos'}); modal.close(); render(); toast('Datos actualizados desde Azure DevOps.');
+  showModal('Actualizar todos los proyectos', 'Leyendo los proyectos importados y comprobando los cambios pendientes.', '<div id="connection-progress"></div>');
+  await importWithProgress($('#connection-progress'),null,{path:'/api/import',input:{refreshAll:refreshAll!==false},title:refreshAll===false ? 'Importando proyecto' : 'Actualizando todos los proyectos'});
+  review = null;
+  modal.close(); render();
+  if (refreshAll && state.workspace.refreshWarnings?.length) showRefreshWarnings();
+  else toast('Datos actualizados desde Azure DevOps.');
+}
+function showRefreshWarnings() {
+  const warnings = state.workspace.refreshWarnings;
+  showModal('Planificación actualizada', `Se conservan los cambios pendientes. Revisa ${plural(warnings.length,'aviso')} de Azure DevOps.`,
+    `<ul>${warnings.map(warning=>`<li>${escape(warning)}</li>`).join('')}</ul>`,
+    '<button class="button" data-action="close">Cerrar</button>' +
+    (pendingCount() ? '<button class="button primary" data-action="review-refresh">Revisar cambios</button>' : ''));
 }
 async function loadSecurity() {
   const response = await fetch('/api/security', { headers: { 'X-Neo-CSRF': state.csrf } });
@@ -2940,7 +2953,7 @@ const actions = {
   'expand-tree': el=>{collapsed.clear();updatePlanningView();if(el.classList.contains('backlog-fold'))$('.backlog-fold[data-action="expand-tree"]')?.focus({preventScroll:true});},
   'collapse-tree': el=>{state.workspace.effectiveItems.filter(i=>!isExecutable(i)).forEach(i=>collapsed.add(i.id));updatePlanningView();if(el.classList.contains('backlog-fold'))$('.backlog-fold[data-action="collapse-tree"]')?.focus({preventScroll:true});},
   tab: el=>{if(el.dataset.tab==='changes'){reviewChanges();return;}tab=el.dataset.tab;if(tab==='planning'){previousShown=null;activePlanningMember=null;}changesUi={...changesUi,notice:'',error:'',confirmAll:false};render();},
-  review: reviewChanges, sync:synchronize, 'close-sync':closeSyncPanel,
+  review: reviewChanges, 'review-refresh':()=>{modal.close();reviewChanges();}, sync:synchronize, 'close-sync':closeSyncPanel,
   'retry-review':()=>{changesUi.error='';render();},
   'discard-all':()=>{changesUi.confirmAll=true;render();},
   'cancel-discard-all':()=>{changesUi.confirmAll=false;render();},

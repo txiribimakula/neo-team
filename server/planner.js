@@ -139,10 +139,14 @@ export function discardLocal(workspace,id) {
   workspace.pendingComments=(workspace.pendingComments ?? []).filter(c=>id!==undefined && !(c.id<0 && ids.includes(c.id)));
   if(id===undefined){
     workspace.drafts={};workspace.stateChanges={};workspace.stateAttempts={};workspace.conflicts={};workspace.capacityDrafts={};workspace.capacityConflicts={};
+    delete workspace.invalidRefreshTargets;
+    delete workspace.refreshItemBases;
+    delete workspace.refreshCapacityBases;
+    for (const source of workspace.sources ?? []) delete source.refreshCapacityBases;
     // What remains is the project split recalculated from the imported data: keep Azure's.
     for(const plan of projectCapacityPlans(workspace).filter(allocationPending)) markAllocationDiscarded(workspace,plan);
   }
-  else {delete workspace.drafts[id];delete workspace.stateChanges?.[id];delete workspace.stateAttempts?.[id];delete workspace.conflicts[id];}
+  else {delete workspace.drafts[id];delete workspace.stateChanges?.[id];delete workspace.stateAttempts?.[id];delete workspace.conflicts[id];delete workspace.invalidRefreshTargets?.[id];delete workspace.refreshItemBases?.[id];}
 }
 export function discardStateChanges(workspace, id) {
   delete workspace.stateChanges?.[id];
@@ -151,6 +155,31 @@ export function discardStateChanges(workspace, id) {
     delete workspace.drafts[id].state;
     if (!Object.keys(workspace.drafts[id]).length) delete workspace.drafts[id];
   }
+  pruneRefreshItemBase(workspace,id);
+}
+function pruneRefreshItemBase(workspace, id) {
+  const saved = workspace.refreshItemBases?.[id];
+  if (!saved) return;
+  for (const field of Object.keys(saved.fields)) {
+    if (!Object.hasOwn(workspace.drafts[id] ?? {},field)) delete saved.fields[field];
+  }
+  if (!Object.keys(saved.fields).length) delete workspace.refreshItemBases[id];
+}
+export function acknowledgeStateAttempt(workspace, remote) {
+  const {id} = remote;
+  const attempt = workspace.stateAttempts?.[id];
+  // Only the exact acknowledgement advances the queue. A later matching state
+  // is ambiguous when a sequence revisits a state.
+  if (!attempt || remote.rev !== attempt.rev + 1 || remote.state !== attempt.state) return false;
+  workspace.stateChanges?.[id]?.shift();
+  if (!workspace.stateChanges?.[id]?.length) delete workspace.stateChanges?.[id];
+  delete workspace.stateAttempts[id];
+  const draft = workspace.drafts[id];
+  if (draft && !workspace.stateChanges?.[id]?.length && draft.state === remote.state) delete draft.state;
+  if (draft && !Object.keys(draft).length) delete workspace.drafts[id];
+  if (workspace.refreshItemBases?.[id]) delete workspace.refreshItemBases[id].fields.state;
+  pruneRefreshItemBase(workspace,id);
+  return true;
 }
 export function stageChanges(workspace, id, changes) {
   const item = workspace.items.find(i => i.id === id);
@@ -188,18 +217,21 @@ export function stageChanges(workspace, id, changes) {
   if (states.length) { workspace.stateChanges ??= {}; workspace.stateChanges[id] = states; }
   if (item.localOnly) draft.title=changes.title ?? draft.title ?? item.title;
   if (Object.keys(draft).length) workspace.drafts[id] = draft; else delete workspace.drafts[id];
+  pruneRefreshItemBase(workspace,id);
+  if (Object.hasOwn(changes,'iterationPath') && changes.iterationPath !== workspace.invalidRefreshTargets?.[id]) delete workspace.invalidRefreshTargets?.[id];
   delete workspace.conflicts[id];
 }
 export function planReview(workspace, remoteItems) {
   const remoteById = new Map(remoteItems.map(item => [item.id, item]));
   return Object.entries(workspace.drafts).filter(([id])=>Number(id)>0).map(([id, fields]) => {
     const base = workspace.items.find(item => item.id === Number(id));
+    const original = { ...base, ...workspace.refreshItemBases?.[id]?.fields };
     const remote = remoteById.get(Number(id));
     // A task that cannot be read is reported on its own and does not stop the rest.
     if (!remote) return { id: Number(id), title: base?.title ?? `#${id}`, remote: base, fields, updates: fields, conflicts: [], missing: true, changes: Object.entries(fields).map(([field, value]) => ({ field, label: FIELD_LABELS[field], before: base?.[field], original: base?.[field], after: value, conflict: false })) };
-    const conflicts = Object.keys(fields).filter(key => !same(remote[key], base[key]) && !same(remote[key], fields[key]));
+    const conflicts = Object.keys(fields).filter(key => !same(remote[key], original[key]) && !same(remote[key], fields[key]));
     const updates = Object.fromEntries(Object.entries(fields).filter(([key, value]) => !same(remote[key], value)));
-    return { id: Number(id), title: base.title, remote, fields, updates, conflicts, changes: Object.entries(fields).map(([field, value]) => ({ field, label: FIELD_LABELS[field], before: remote[field], original: base[field], after: value, conflict: conflicts.includes(field) })) };
+    return { id: Number(id), title: base.title, remote, fields, updates, conflicts, changes: Object.entries(fields).map(([field, value]) => ({ field, label: FIELD_LABELS[field], before: remote[field], original: original[field], after: value, conflict: conflicts.includes(field) })) };
   }).map(plan => {
     plan.stateSteps = [...(workspace.stateChanges?.[plan.id] ?? (plan.fields.state ? [plan.fields.state] : []))];
     const attempt = workspace.stateAttempts?.[plan.id];
@@ -218,6 +250,7 @@ export function resolveConflict(workspace, id, choice) {
   const changes = { ...workspace.drafts[id] };
   workspace.items = workspace.items.map(i => i.id === id ? conflict.remote : i);
   delete workspace.drafts[id]; delete workspace.conflicts[id];
+  delete workspace.refreshItemBases?.[id];
   delete workspace.stateAttempts?.[id];
   if (choice === 'local' && Object.keys(changes).length) workspace.drafts[id] = changes;
   else delete workspace.stateChanges?.[id];
@@ -268,6 +301,15 @@ export const sameCapacity = (a, b) => JSON.stringify(entryOf(a)) === JSON.string
 export function capacityEntry(capacity, key) {
   return entryOf(key === 'team' ? { daysOff: capacity?.daysOff } : capacity?.teamMembers?.find(m => m.teamMember?.id === key));
 }
+export function capacityBaseline(workspace, iterationId, key) {
+  return workspace.refreshCapacityBases?.[iterationId]?.[key] ?? capacityEntry(workspace.capacities?.[iterationId],key);
+}
+function clearCapacityBaseline(workspace, iterationId, key) {
+  const bases = workspace.refreshCapacityBases?.[iterationId];
+  if (!bases) return;
+  delete bases[key];
+  if (!Object.keys(bases).length) delete workspace.refreshCapacityBases[iterationId];
+}
 function validActivities(value) {
   if (!Array.isArray(value) || value.length > 20) throw new Error('Indica hasta 20 actividades por persona.');
   const activities = value.map(activity => {
@@ -313,7 +355,10 @@ export function stageCapacity(workspace, iterationId, change) {
   };
   workspace.capacityDrafts ??= {};
   const drafts = { ...workspace.capacityDrafts[iterationId] };
-  if (sameCapacity(next, base)) delete drafts[key]; else drafts[key] = next;
+  if (sameCapacity(next, base)) {
+    delete drafts[key];
+    clearCapacityBaseline(workspace,iterationId,key);
+  } else drafts[key] = next;
   if (Object.keys(drafts).length) workspace.capacityDrafts[iterationId] = drafts; else delete workspace.capacityDrafts[iterationId];
   clearCapacityConflict(workspace, iterationId, key);
   clearDownloadedDifference(workspace, iterationId, key);
@@ -367,18 +412,21 @@ function clearCapacityConflict(workspace, iterationId, key) {
 }
 export function discardCapacity(workspace, iterationId, key) {
   if (!workspace) throw new Error('No hay planificación.');
-  if (iterationId === undefined) { workspace.capacityDrafts = {}; workspace.capacityConflicts = {}; return; }
-  if (!workspace.iterations.some(i => i.id === iterationId)) throw new Error('Elige una iteración del equipo.');
-  if (key === undefined) { delete workspace.capacityDrafts?.[iterationId]; delete workspace.capacityConflicts?.[iterationId]; return; }
+  if (iterationId === undefined) { workspace.capacityDrafts = {}; workspace.capacityConflicts = {}; delete workspace.refreshCapacityBases; return; }
+  if (!workspace.iterations.some(i => i.id === iterationId) && !workspace.capacityDrafts?.[iterationId]) throw new Error('Elige una iteración del equipo.');
+  if (key === undefined) { delete workspace.capacityDrafts?.[iterationId]; delete workspace.capacityConflicts?.[iterationId]; delete workspace.refreshCapacityBases?.[iterationId]; return; }
   const drafts = workspace.capacityDrafts?.[iterationId];
   if (!drafts?.[key]) throw new Error('No hay cambios de capacidad pendientes para esta persona.');
   delete drafts[key];
   if (!Object.keys(drafts).length) delete workspace.capacityDrafts[iterationId];
   clearCapacityConflict(workspace, iterationId, key);
+  clearCapacityBaseline(workspace,iterationId,key);
+}
+function capacityDraftsOf(workspace) {
+  return Object.entries(workspace?.capacityDrafts ?? {}).flatMap(([iterationId, drafts]) => Object.entries(drafts).map(([key, entry]) => ({ iterationId, key, entry })));
 }
 export function capacityChanges(workspace) {
-  if (workspace?.sources) return projectCapacityPlans(workspace).filter(allocationPending);
-  return Object.entries(workspace?.capacityDrafts ?? {}).flatMap(([iterationId, drafts]) => Object.entries(drafts).map(([key, entry]) => ({ iterationId, key, entry })));
+  return workspace?.sources ? projectCapacityPlans(workspace).filter(allocationPending) : capacityDraftsOf(workspace);
 }
 export function effectiveCapacity(workspace, iterationId) {
   const base = workspace.capacities?.[iterationId] ?? {};
@@ -393,15 +441,21 @@ export function effectiveCapacity(workspace, iterationId) {
   }
   return { ...base, teamMembers, daysOff: drafts.team?.daysOff ?? base.daysOff ?? [] };
 }
-export function planCapacityReview(workspace, remotes) {
-  return capacityChanges(workspace).map(({ iterationId, key, entry }) => {
-    const remote = capacityEntry(remotes?.[iterationId], key), original = capacityEntry(workspace.capacities?.[iterationId], key);
+function capacityDraftAvailable(workspace, iterationId, key) {
+  return workspace.iterations.some(i => i.id === iterationId && !i.past)
+    && (key === 'team' || workspace.members.some(member => member.id === key));
+}
+export function planCapacityReview(workspace, remotes, drafts = capacityDraftsOf(workspace)) {
+  return drafts.map(({ iterationId, key, entry }) => {
+    const remote = capacityEntry(remotes?.[iterationId], key), original = capacityBaseline(workspace,iterationId,key);
+    const missing = !capacityDraftAvailable(workspace, iterationId, key);
     return {
       iterationId, key, iteration: workspace.iterations.find(i => i.id === iterationId)?.name ?? iterationId,
       label: key === 'team' ? 'Días libres del equipo' : workspace.members.find(m => m.id === key)?.displayName ?? key,
       remote, original, after: entry,
-      conflict: !sameCapacity(remote, original) && !sameCapacity(remote, entry),
-      applied: sameCapacity(remote, entry),
+      conflict: !missing && !sameCapacity(remote, original) && !sameCapacity(remote, entry),
+      applied: !missing && sameCapacity(remote, entry),
+      missing,
     };
   });
 }
@@ -419,6 +473,7 @@ export function applyCapacity(workspace, iterationId, key, entry) {
   const drafts = workspace.capacityDrafts?.[iterationId];
   if (drafts) { delete drafts[key]; if (!Object.keys(drafts).length) delete workspace.capacityDrafts[iterationId]; }
   clearCapacityConflict(workspace, iterationId, key);
+  clearCapacityBaseline(workspace,iterationId,key);
 }
 export function resolveCapacityConflict(workspace, iterationId, key, choice) {
   const remote = workspace?.capacityConflicts?.[iterationId]?.[key];
@@ -435,6 +490,8 @@ const allocationKey = plan => JSON.stringify([plan.sourceId, plan.remoteIteratio
 export const allocationPending = plan => !plan.discarded && !sameCapacity(plan.original, plan.entry);
 function markAllocationDiscarded(workspace, plan) {
   workspace.allocationDiscards = { ...workspace.allocationDiscards, [allocationKey(plan)]: plan.entry };
+  const source = workspace.sources.find(s => s.id === plan.sourceId);
+  if (source) clearCapacityBaseline(source,plan.remoteIterationId,plan.key);
 }
 export function discardAllocation(workspace, sourceId, iterationId, key) {
   const plan = projectCapacityPlans(workspace ?? {}).find(p => p.sourceId === sourceId && p.iterationId === iterationId && p.key === key);
@@ -471,7 +528,7 @@ export function projectCapacityPlans(workspace) {
     for (const source of destinations) {
       const remoteIterationId=iteration.sourceIterations[source.id], remoteIteration=source.iterations.find(i=>i.id===remoteIterationId);
       const hours=tasks.filter(i=>i.sourceId===source.id).reduce((sum,i)=>sum+(i.remainingWork ?? 0),0), ratio=total ? hours/total : 0;
-      const original=capacityEntry(source.capacities?.[remoteIterationId],member.id);
+      const original=capacityBaseline(source,remoteIterationId,member.id);
       const unit={daysOff:source.capacities?.[remoteIterationId]?.daysOff ?? [],teamMembers:[{teamMember:member,activities:[{name:'',capacityPerDay:1}],daysOff}]};
       const days=workingCapacity(remoteIteration,unit,member.id,source.settings.workingDays) ?? 0;
       const entry={daysOff,activities:global.activities.map(a=>({name:a.name,capacityPerDay:Math.round((days && globalDaily ? available*ratio/days*a.capacityPerDay/globalDaily : 0)*100)/100}))};
@@ -487,7 +544,9 @@ export function planningWorkspace(workspace) {
   const capacities = Object.fromEntries(workspace.iterations.map(i => [i.id, effectiveCapacity(workspace, i.id)]));
   const projectAllocations = projectCapacityPlans(workspace);
   // The same count the review uses, so the interface never offers an empty review.
-  const capacityPending = workspace.sources ? projectAllocations.filter(allocationPending).length : Object.values(workspace.capacityDrafts ?? {}).reduce((sum, drafts) => sum + Object.keys(drafts).length, 0);
+  const capacityPending = workspace.sources
+    ? projectAllocations.filter(allocationPending).length + capacityDraftsOf(workspace).filter(({iterationId,key}) => !capacityDraftAvailable(workspace,iterationId,key)).length
+    : capacityDraftsOf(workspace).length;
   const capacityPendingByIteration = {};
   if (workspace.sources) for (const plan of projectAllocations.filter(allocationPending)) capacityPendingByIteration[plan.iterationId] = (capacityPendingByIteration[plan.iterationId] ?? 0) + 1;
   else for (const [iterationId, drafts] of Object.entries(workspace.capacityDrafts ?? {})) capacityPendingByIteration[iterationId] = Object.keys(drafts).length;
@@ -551,24 +610,23 @@ export class Planner {
     const remoteItems = workspace.mode === 'demo' ? workspace.items : await this.readItems(workspace, ids.filter(id=>id>0)).catch(error => { unreadable.push(`Tareas: ${error.message}`); return workspace.items.filter(i => ids.includes(i.id)); });
     const reconciled = structuredClone(this.store.data);
     workspace = reconciled[reconciled.mode];
-    for (const remote of remoteItems) {
-      const attempt = workspace.stateAttempts?.[remote.id];
-      // Only the exact acknowledgement of a recorded send advances the queue.
-      // Matching a later state alone is insufficient when a sequence revisits states.
-      if (attempt && remote.rev === attempt.rev + 1 && remote.state === attempt.state) {
-        workspace.stateChanges[remote.id].shift();
-        if (!workspace.stateChanges[remote.id].length) delete workspace.stateChanges[remote.id];
-        delete workspace.stateAttempts[remote.id];
+    if (!unreadable.length) for (const remote of remoteItems) {
+      if (acknowledgeStateAttempt(workspace,remote)) {
         workspace.items = workspace.items.map(i => i.id === remote.id ? remote : i);
         const draft = workspace.drafts[remote.id];
         if (draft) {
           for (const field of Object.keys(draft)) if (same(remote[field],draft[field]) && !(field === 'state' && workspace.stateChanges?.[remote.id]?.length)) delete draft[field];
           if (!Object.keys(draft).length) delete workspace.drafts[remote.id];
         }
+        pruneRefreshItemBase(workspace,remote.id);
       }
     }
     const plans = planReview(workspace, remoteItems);
-    if (unreadable.length) for (const plan of plans) if (!plan.missing) plan.unverified = true;
+    if (unreadable.length) for (const plan of plans) if (!plan.missing) {
+      plan.unverified = true;
+      const base = workspace.refreshItemBases?.[plan.id];
+      if (base) plan.remote = { ...plan.remote, rev: base.rev };
+    }
     for(const item of creations) plans.push({id:item.id,title:item.title,creation:true,item,conflicts:[],updates:{title:item.title},changes:['type','title','parent','assignedTo','iterationPath','originalEstimate','remainingWork'].map(field=>({field,label:FIELD_LABELS[field] || ({type:'Tipo',parent:'Padre'})[field],before:null,after:item[field]}))});
     for (const plan of plans.filter(p=>p.creation)) {
       plan.stateSteps = [...(workspace.stateChanges?.[plan.id] ?? (workspace.drafts[plan.id]?.state ? [workspace.drafts[plan.id].state] : []))];
@@ -621,9 +679,12 @@ export class Planner {
         const remote=unverified ? plan.original : capacityEntry(remoteCapacities[cacheKey],plan.key);
         capacityPlans.push({...plan,teamDaysOff,remote,after:plan.entry,unverified,conflict:!sameCapacity(remote,plan.original) && !sameCapacity(remote,plan.entry),applied:!unverified && sameCapacity(remote,plan.entry)});
       }
+      const missing = capacityDraftsOf(workspace).filter(draft => (!iterationId || draft.iterationId === iterationId)
+        && !capacityDraftAvailable(workspace,draft.iterationId,draft.key));
+      capacityPlans.push(...planCapacityReview(workspace,{},missing));
     } else {
       const unverified = new Set();
-      for (const id of capacityIterations.filter(id => !iterationId || id === iterationId)) remoteCapacities[id] = workspace.mode === 'demo' ? workspace.capacities?.[id] : await this.azure.capacity(workspace.config, id).catch(error => {
+      for (const id of capacityIterations.filter(id => (!iterationId || id === iterationId) && workspace.iterations.some(i => i.id === id && !i.past))) remoteCapacities[id] = workspace.mode === 'demo' ? workspace.capacities?.[id] : await this.azure.capacity(workspace.config, id).catch(error => {
         unverified.add(id);
         unreadable.push(`Capacidad de ${workspace.iterations.find(i => i.id === id)?.name ?? id}: ${error.message}`);
         return workspace.capacities?.[id];
@@ -661,6 +722,11 @@ export class Planner {
     const successes = [], failures = [];
     const remapped=new Map();
     for (const plan of review.plans) {
+      const target = plan.creation ? plan.item.iterationPath : plan.fields.iterationPath;
+      if (target && target === workspace.invalidRefreshTargets?.[plan.id]) {
+        failures.push({id:plan.id,error:'El destino cambió en Azure DevOps. Elige otra iteración antes de sincronizar.'});
+        continue;
+      }
       if(plan.creation) {
         try {
           const item={...plan.item,parent:remapped.get(plan.item.parent) || plan.item.parent};
@@ -721,6 +787,7 @@ export class Planner {
       const data = structuredClone(this.store.data), next = data[data.mode];
       next.items = next.items.map(i => i.id === plan.id ? updated : i);
       delete next.drafts[plan.id]; delete next.conflicts[plan.id];
+      delete next.refreshItemBases?.[plan.id];
       next.lastSyncedAt = new Date().toISOString();
       // Persist each acknowledgement. If this fails, stop; a subsequent review
       // reconciles already-applied fields without replaying the write.
@@ -759,6 +826,7 @@ export class Planner {
       delete next.stateAttempts?.[plan.id];
       const remaining=Object.fromEntries(Object.entries(plan.fields).filter(([field,value])=>!same(updated[field],value) || field==='state' && next.stateChanges?.[plan.id]?.length));
       if (Object.keys(remaining).length) next.drafts[plan.id]=remaining; else delete next.drafts[plan.id];
+      pruneRefreshItemBase(next,plan.id);
       delete next.conflicts[plan.id];next.lastSyncedAt=new Date().toISOString();
       await this.store.save(data);
       current=updated;
@@ -796,6 +864,7 @@ export class Planner {
       let current;
       for (const plan of plans) {
         try {
+          if (plan.missing) throw new Error('La iteración o la persona ya no está disponible en Azure DevOps. Se conserva el borrador local.');
           let applied = plan.applied;
           if (workspace.mode !== 'demo' && !applied && plan.unverified) {
             if (current === undefined) current = await this.azure.capacity(config, iterationId).catch(() => null);
@@ -823,9 +892,14 @@ export class Planner {
     if (workspace.sources && !failures.length) {
       const data=structuredClone(this.store.data), next=data[data.mode];
       // An upload of one iteration leaves the drafts of the others untouched.
-      for (const iteration of next.iterations.filter(i=>!review.scope || i.id===review.scope)) {
-        next.capacities[iteration.id]=effectiveCapacity(next,iteration.id);
-        delete next.capacityDrafts?.[iteration.id]; delete next.capacityConflicts?.[iteration.id];
+      for (const iteration of next.iterations.filter(i=>!i.past && (!review.scope || i.id===review.scope))) {
+        const capacity = effectiveCapacity(next,iteration.id);
+        next.capacities[iteration.id] = {...capacity,teamMembers:capacity.teamMembers?.filter(record => next.members.some(member => member.id === record.teamMember?.id))};
+        for (const key of Object.keys(next.capacityDrafts?.[iteration.id] ?? {})) {
+          if (capacityDraftAvailable(next,iteration.id,key)) delete next.capacityDrafts[iteration.id][key];
+        }
+        if (!Object.keys(next.capacityDrafts?.[iteration.id] ?? {}).length) delete next.capacityDrafts?.[iteration.id];
+        delete next.capacityConflicts?.[iteration.id];
       }
       await this.store.save(data);
     }

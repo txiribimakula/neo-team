@@ -11,8 +11,9 @@ test('HTTP adds projects without replacing the first, refreshes all atomically a
  let runs=0;
  AzureGateway.prototype.import=async function(config,report,rules,options){if(options?.section) return {...options.snapshot,iterations:[]};
   runs++;report({phase:'items',message:'Leyendo '+config.project,counts:{imported:1}});
-  if(runs===6) throw new Error('Segundo proyecto no disponible');
-  return {mode:'azure',config,settings:{backlogIteration:{path:config.project},workingDays:[1,2,3,4,5]},iterations:[],members:[],capacities:{},items:[{id:config.project==='A'?1:2,rev:runs,title:config.project,type:'Epic',state:'Active',iterationPath:config.project}],drafts:{},conflicts:{},participants:{},warnings:[]};
+  if(runs===8) throw new Error('Segundo proyecto no disponible');
+  const title=config.project==='B' && runs>=6 ? 'Título remoto' : config.project;
+  return {mode:'azure',config,settings:{backlogIteration:{path:config.project},workingDays:[1,2,3,4,5]},iterations:[],members:[],capacities:{},items:[{id:config.project==='A'?1:2,rev:runs,title,type:'Epic',state:'Active',iterationPath:config.project}],drafts:{},conflicts:{},participants:{},warnings:[]};
  };`;
  const child=spawn(process.execPath,['--import',`data:text/javascript,${encodeURIComponent(patch)}`,'server/index.js'],{env:{...process.env,NEO_TEAM_PORT:'14368',NEO_TEAM_DATA_DIR:directory},stdio:['ignore','pipe','pipe']});
  t.after(async()=>{if(child.exitCode===null){child.kill();await once(child,'exit');}await rm(directory,{recursive:true,force:true});});
@@ -24,10 +25,17 @@ test('HTTP adds projects without replacing the first, refreshes all atomically a
  await post('/api/config',{config:config('B')});assert.deepEqual(state.workspace.items.map(i=>i.id),[1]);
  await post('/api/import');assert.deepEqual(state.workspace.items.map(i=>i.id),[1,2]);assert.equal(state.workspace.sources.length,2);
  await post('/api/import',{refreshAll:true});assert.deepEqual(state.workspace.items.map(i=>i.rev),[3,4]);
+ await post('/api/stage',{edits:[{id:1,changes:{title:'Borrador compatible'}},{id:2,changes:{title:'Borrador en conflicto'}}]});
+ const refreshed=await post('/api/import',{refreshAll:true});
+ assert.equal(refreshed.response.status,200,refreshed.data.error);
+ assert.deepEqual(state.workspace.effectiveItems.map(item=>item.title),['Borrador compatible','Borrador en conflicto']);
+ assert.equal(state.workspace.items[0].rev,5);
+ assert.equal(state.workspace.conflicts[2].remote.title,'Título remoto');
+ assert.equal(state.workspace.refreshWarnings.length,1);
+ assert.match(state.workspace.refreshWarnings[0],/#2/);
  const saved=structuredClone(state.workspace);
  const failure=await post('/api/import',{refreshAll:true});assert.equal(failure.response.status,400);
  state=await (await fetch(base+'/api/state')).json();assert.deepEqual(state.workspace,saved,'partial refresh never replaces the saved plan');
- await post('/api/stage',{edits:[{id:1,changes:{title:'Draft'}}]});
  const blocked=await post('/api/import');assert.equal(blocked.response.status,400);assert.match(blocked.data.error,/pendientes/);
 });
 test('adding a project compares it with the current Azure calendar of projects already imported',async t=>{

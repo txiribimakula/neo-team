@@ -1,7 +1,7 @@
 import { planningSection, planningFilters, savePlanningFilter } from './planning-jira-settings.js';
 import { globalTemplate, saveGlobalTemplate } from './iteration-settings.js';
 import { availableImportRules } from './import-query.js';
-import {refreshSection,downloadCapacity} from './refresh.js';
+import {refreshSection,downloadCapacity,reconcileFullRefresh} from './refresh.js';
 import { iterationPlan, createIteration, addDemoIteration, templatesFor, planIterationRenames, sharedIterations, renameIterations, renameLocally, iterationDateRecoveryPlan, restoreIterationDates } from './iterations.js';
 import { reviewIterationDeletion, deleteIteration } from './iteration-deletion.js';
 import { mergeProjects, sourcesOf, sourceId } from './multi-project.js';
@@ -1100,15 +1100,17 @@ const server = http.createServer(async (req, res) => {
           await store.save(data); planner.review = null;
         } else if (path === '/api/import') {
           if (!store.data.config) throw fail('Configura Azure DevOps primero.');
-          if (Object.keys(store.data.azure?.drafts ?? {}).length || Object.keys(store.data.azure?.capacityDrafts ?? {}).length) throw fail('Sincroniza o descarta los cambios pendientes antes de importar proyectos.');
+          if (input.refreshAll !== true && (Object.keys(store.data.azure?.drafts ?? {}).length || Object.keys(store.data.azure?.capacityDrafts ?? {}).length)) throw fail('Sincroniza o descarta los cambios pendientes antes de importar proyectos.');
           // The id the page follows: importId from the first import, operationId (already set) from Actualizar.
           const id = typeof input.importId === 'string' && /^[a-zA-Z0-9-]{1,80}$/.test(input.importId) ? input.importId : operation.id;
           operation = { ...operation, id, message: 'Iniciando importación…' };
           stateReview = null;
           importProgress = operation;
           try {
-            const configs = input.refreshAll && store.data.azure ? sourcesOf(store.data.azure).map(s=>s.config) : [store.data.config];
-            let workspace = store.data.azure;
+            const previous = store.data.azure;
+            const refreshAll = input.refreshAll === true && !!previous;
+            const configs = refreshAll ? sourcesOf(previous).map(s=>s.config) : [store.data.config];
+            let workspace = refreshAll ? null : previous;
             // The saved calendar of projects already imported may be outdated. Compare
             // the incoming project with Azure's current dates, not with the local copy.
             if (workspace && (workspace.sources || configs.some(config => sourceId(workspace.config) !== sourceId(config)))) {
@@ -1120,14 +1122,22 @@ const server = http.createServer(async (req, res) => {
               });
             }
             for (const [projectIndex,config] of configs.entries()) {
-            const imported = await azure.import(config, progress => {
+              const imported = await azure.import(config, progress => {
+                if (operation.cancelRequested) throw fail('Importación cancelada.');
+                operation = { ...operation, ...progress, step: null, message: `${config.project} (${projectIndex+1}/${configs.length}) · ${progress.message}`, updatedAt: Date.now(), cancellable: refreshAll || progress.phase !== 'saving' };
+                importProgress = operation;
+              }, store.data.stateRules || []);
+              const merge = workspace && (workspace.sources || sourceId(workspace.config)!==sourceId(config));
+              if (merge) step(`${config.project} (${projectIndex+1}/${configs.length}) · Uniendo con la planificación existente…`);
+              workspace = merge ? mergeProjects(workspace,imported) : imported;
+            }
+            if (refreshAll) {
               if (operation.cancelRequested) throw fail('Importación cancelada.');
-              operation = { ...operation, ...progress, step: null, message: `${config.project} (${projectIndex+1}/${configs.length}) · ${progress.message}`, updatedAt: Date.now(), cancellable: progress.phase !== 'saving' };
-              importProgress = operation;
-            }, store.data.stateRules || []);
-            const merge = workspace && (workspace.sources || sourceId(workspace.config)!==sourceId(config));
-            if (merge) step(`${config.project} (${projectIndex+1}/${configs.length}) · Uniendo con la planificación existente…`);
-            workspace = merge ? mergeProjects(workspace,imported) : imported;
+              step('Comparando los cambios pendientes con Azure DevOps…');
+              workspace = await reconcileFullRefresh(previous, workspace, azure, message => {
+                if (operation.cancelRequested) throw fail('Importación cancelada.');
+                step(message);
+              });
             }
             if (operation.cancelRequested) throw fail('Importación cancelada.');
             operation = { ...operation, cancellable: false, phase: 'saving' };

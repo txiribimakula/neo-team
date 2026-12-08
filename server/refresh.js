@@ -1,5 +1,191 @@
-import {sourcesOf,sourceFor,planningItem,remoteFields,mergeProjects,jointIteration} from './multi-project.js';
-import {capacityEntry,workingCapacity,effectiveCapacity,sameCapacity,same} from './planner.js';
+import {sourcesOf,sourceFor,sourceId,planningItem,remoteFields,mergeProjects,jointIteration} from './multi-project.js';
+import {acknowledgeStateAttempt,allocationPending,capacityBaseline,capacityEntry,workingCapacity,effectiveCapacity,sameCapacity,same,planReview,projectCapacityPlans,FIELD_LABELS} from './planner.js';
+import {isBacklogPath} from '../dist/hierarchy.js';
+
+export async function reconcileFullRefresh(previous, fresh, azure, progress = () => {}) {
+  const next = { ...structuredClone(previous), ...fresh };
+  next.participants = structuredClone(previous.participants ?? {});
+  if (next.sources) for (const source of next.sources) {
+    const old = sourcesOf(previous).find(candidate => candidate.id === source.id);
+    source.completedStates = { ...source.completedStates, ...old?.completedStates };
+  }
+  const warnings = [];
+  next.drafts = structuredClone(previous.drafts ?? {});
+  next.capacityDrafts = {};
+  next.conflicts = {};
+  next.capacityConflicts = {};
+  next.invalidRefreshTargets = {};
+  next.refreshItemBases = {};
+  next.refreshCapacityBases = {};
+  const oldItems = new Map(previous.items.map(item => [item.id, item]));
+  const items = new Map(next.items.map(item => [item.id, item]));
+  const sources = sourcesOf(next);
+  const iterationIds = new Map(previous.iterations.map(old => {
+    const updated = next.iterations.find(i => i.id === old.id)
+      ?? next.iterations.find(i => Object.entries(old.sourceIterations ?? {}).some(([id, remoteId]) => i.sourceIterations?.[id] === remoteId));
+    return [old.id, updated?.id ?? old.id];
+  }));
+  // Two old periods can become one in Azure. Preserve both capacity drafts
+  // until they can be resolved, instead of overlaying one person's drafts.
+  for (const [oldId, newId] of iterationIds) {
+    if (oldId !== newId && [...iterationIds].some(([otherId, mapped]) => otherId !== oldId && mapped === newId)) {
+      iterationIds.set(oldId, oldId);
+    }
+  }
+  const sourceOf = item => sources.find(source => source.id === (item.sourceId ?? sourceId(previous.config)));
+  const remapPath = (item, path) => {
+    const old = previous.iterations.find(i => i.path === path);
+    if (!old) return path === previous.settings.backlogIteration.path ? next.settings.backlogIteration.path : path;
+    const source = sourceOf(item);
+    const remoteId = old.sourceIterations?.[source.id] ?? old.id;
+    const updated = next.iterations.find(i => (i.sourceIterations?.[source.id] ?? i.id) === remoteId);
+    return updated?.path ?? path;
+  };
+  const projectOldItem = item => ({ ...item, iterationPath: remapPath(item, item.iterationPath) });
+  const needed = new Set([
+    ...Object.keys(next.drafts).map(Number),
+    ...(previous.pendingComments ?? []).map(comment => comment.id),
+    ...previous.items.filter(item => item.localOnly).map(item => item.id),
+  ]);
+  // Keep the hierarchy for pending work even when its task is outside the import filter.
+  for (const id of needed) {
+    const parent = oldItems.get(id)?.parent;
+    if (parent) needed.add(parent);
+  }
+  const remoteItems = new Map([...items].filter(([id]) => needed.has(id)));
+  for (const source of sources) {
+    const missing = [...needed].filter(id => id > 0 && !items.has(id) && oldItems.has(id) && sourceOf(oldItems.get(id))?.id === source.id);
+    if (!missing.length) continue;
+    progress(`Comprobando tareas pendientes fuera de la descarga de «${source.config.project}»…`);
+    const requested = new Set(missing);
+    const current = await azure.getItems(source.config, missing).catch(() => []);
+    for (const item of current) {
+      if (!requested.has(item.id)) continue;
+      const projected = planningItem(next, item, source);
+      remoteItems.set(item.id, projected);
+      items.set(item.id, projected);
+    }
+  }
+  const pendingBases = [];
+  for (const id of needed) {
+    const old = oldItems.get(id);
+    if (!old) continue;
+    const remote = remoteItems.get(id);
+    const acknowledged = remote && acknowledgeStateAttempt(next,remote);
+    const saved = previous.refreshItemBases?.[id];
+    const base = projectOldItem({ ...old, ...saved?.fields, ...(acknowledged ? {state:remote.state} : {}) });
+    if (!items.has(id)) items.set(id, projectOldItem(old));
+    if (saved && !remote && next.drafts[id]) next.refreshItemBases[id] = structuredClone(saved);
+    if (next.drafts[id]) pendingBases.push(base);
+    const draft = next.drafts[id];
+    if (draft && Object.hasOwn(draft, 'iterationPath')) draft.iterationPath = remapPath(old, draft.iterationPath);
+    const target = draft?.iterationPath ?? (old.localOnly ? base.iterationPath : undefined);
+    const item = items.get(id);
+    if (target && (old.localOnly || target !== remoteItems.get(id)?.iterationPath)
+      && !isBacklogPath(next, item, target) && !next.iterations.some(i => i.path === target
+      && (!next.sources || i.sourceIterations[item.sourceId]))) {
+      next.invalidRefreshTargets[id] = target;
+      warnings.push(`#${id} «${old.title}»: el destino «${target}» ya no está disponible en el calendario del proyecto. Elige otra iteración antes de sincronizar.`);
+    }
+    if (id > 0 && !remoteItems.has(id) && (draft || previous.pendingComments?.some(comment => comment.id === id))) {
+      warnings.push(`#${id} «${old.title}»: no se pudo comprobar en Azure DevOps. Sus cambios siguen pendientes.`);
+    }
+    if (old.localOnly && old.parent > 0 && !remoteItems.has(old.parent)) {
+      warnings.push(`«${old.title}»: no se pudo comprobar el elemento padre #${old.parent} en Azure DevOps.`);
+    }
+  }
+  const plans = planReview({ ...next, items: pendingBases, refreshItemBases: {} }, [...remoteItems.values()]);
+  for (const plan of plans) {
+    if (plan.missing) continue;
+    const base = oldItems.get(plan.id);
+    const draft = next.drafts[plan.id];
+    for (const field of Object.keys(draft)) {
+      if (same(draft[field], plan.remote[field]) && !(field === 'state' && plan.stateSteps.length)) delete draft[field];
+    }
+    if (!Object.keys(draft).length) delete next.drafts[plan.id];
+    if (!plan.conflicts.length) continue;
+    next.conflicts[plan.id] = plan;
+    // Keep the common ancestor for the next comparison while displaying the
+    // refreshed values underneath the draft.
+    next.refreshItemBases[plan.id] = {
+      rev: previous.refreshItemBases?.[plan.id]?.rev ?? base.rev,
+      fields: Object.fromEntries(plan.changes.filter(change => plan.conflicts.includes(change.field))
+        .map(change => [change.field, change.original ?? null])),
+    };
+    warnings.push(`#${plan.id} «${plan.title}»: Azure cambió ${plan.conflicts.map(field => FIELD_LABELS[field]).join(', ')}. Se conserva el borrador local.`);
+  }
+  next.items = [...items.values()];
+  reconcileFullCapacity(previous, next, iterationIds, warnings);
+  next.refreshWarnings = warnings;
+  return next;
+}
+
+function reconcileFullCapacity(previous, next, iterationIds, warnings) {
+  const rememberBaseline = (workspace, id, key, entry) => {
+    workspace.refreshCapacityBases ??= {};
+    workspace.refreshCapacityBases[id] = { ...workspace.refreshCapacityBases[id], [key]: entry };
+  };
+  const label = (iterationId, key) => {
+    const iteration = previous.iterations.find(i => i.id === iterationId);
+    const owner = key === 'team' ? 'días libres del equipo' : previous.members.find(m => m.id === key)?.displayName ?? key;
+    return `${iteration?.name ?? iterationId} · ${owner}`;
+  };
+  if (next.sources) {
+    // The shared budget is local. Compare pending splits with each project's
+    // fresh capacity before replacing their independent Azure baselines.
+    for (const plan of projectCapacityPlans(previous).filter(allocationPending)) {
+      const source = next.sources.find(s => s.id === plan.sourceId);
+      const capacity = source?.capacities?.[plan.remoteIterationId];
+      if (!capacity) {
+        if (source?.iterations.some(i => i.id === plan.remoteIterationId && !i.past)) rememberBaseline(source, plan.remoteIterationId, plan.key, plan.original);
+        warnings.push(`Capacidad de ${plan.iteration} · ${plan.label}: no se pudo comprobar el reparto pendiente en Azure DevOps.`);
+        continue;
+      }
+      const remote = capacityEntry(capacity, plan.key);
+      if (!sameCapacity(remote, plan.original) && !sameCapacity(remote, plan.entry)) {
+        rememberBaseline(source, plan.remoteIterationId, plan.key, plan.original);
+        warnings.push(`Capacidad de ${plan.iteration} · ${plan.label}: Azure cambió el reparto pendiente.`);
+      }
+    }
+    for (const [oldId, newId] of iterationIds) {
+      if (next.capacities[newId] && previous.capacities[oldId]) next.capacities[newId] = structuredClone(previous.capacities[oldId]);
+    }
+    next.allocationIterations = (previous.allocationIterations ?? []).map(id => iterationIds.get(id) ?? id);
+    next.capacityDownloads = Object.fromEntries(Object.entries(previous.capacityDownloads ?? {}).map(([id, entry]) => [iterationIds.get(id) ?? id, entry]));
+  }
+  for (const [oldId, drafts] of Object.entries(previous.capacityDrafts ?? {})) {
+    const id = iterationIds.get(oldId) ?? oldId;
+    const iteration = next.iterations.find(i => i.id === id && !i.past);
+    const capacity = iteration && next.capacities[id];
+    if (iteration && !capacity && previous.capacities?.[oldId]) next.capacities[id] = structuredClone(previous.capacities[oldId]);
+    for (const [key, draft] of Object.entries(drafts)) {
+      const old = capacityBaseline(previous,oldId,key);
+      if (!capacity || key !== 'team' && !next.members.some(member => member.id === key)) {
+        warnings.push(`Capacidad de ${label(oldId,key)}: ya no se pudo comprobar la iteración o la persona. Se conserva el borrador local.`);
+        next.capacityDrafts[id] = { ...next.capacityDrafts[id], [key]: draft };
+        rememberBaseline(next,id,key,old);
+        continue;
+      }
+      const remote = capacityEntry(capacity, key);
+      const base = {}, local = {};
+      let conflict = false;
+      for (const field of ['activities','daysOff']) {
+        const equal = (a,b) => sameCapacity({ ...old, [field]: a }, { ...old, [field]: b });
+        const changed = !equal(draft[field], old[field]);
+        const overlaps = changed && !equal(remote[field], old[field]) && !equal(remote[field], draft[field]);
+        base[field] = overlaps ? old[field] : remote[field];
+        local[field] = changed ? draft[field] : remote[field];
+        conflict ||= overlaps;
+      }
+      if (conflict) {
+        rememberBaseline(next,id,key,base);
+        next.capacityConflicts[id] = { ...next.capacityConflicts[id], [key]: remote };
+        warnings.push(`Capacidad de ${label(oldId,key)}: Azure cambió valores editados en local. Se conserva el borrador.`);
+      }
+      if (!sameCapacity(base,local)) next.capacityDrafts[id] = { ...next.capacityDrafts[id], [key]: local };
+    }
+  }
+}
 export async function refreshSection(workspace,section,azure,rules,report=()=>{}) {
   if(!workspace || workspace.mode!=='azure') throw new Error('Importa proyectos de Azure DevOps primero.');
   if(!['iterations','capacity','tasks'].includes(section)) throw new Error('Sección no válida.');
